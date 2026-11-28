@@ -7,6 +7,9 @@ Open work lives here and nowhere else (RULES, "Long work: the progress file"). E
 
 ## Open work
 
+### statblk 1.68 (no written plan: the entry of kind "deferred (1.68)" in docs/limitations.md)
+- **With no terminal, `--sudo` runs one `sudo -v` for each command** (each multiCMD call signs in on its own; with multiCMD 1.72 a password sudo counts one failed login a call). Plan: sudo only for the `smartctl` commands, in one multiCMD call. State: not started; it waits for multiCMD 1.72's release (its embed). From: multiCMD 1.72's final review (2026-11-28), a deferral, not asked.
+
 ### Standing rows
 - **Deferred work** is in `docs/limitations.md` (entries of kind "deferred"); each names when it is revisited.
 

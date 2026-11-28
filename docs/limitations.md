@@ -2,6 +2,19 @@
 
 Approved known limitations and deferrals. Reviewers: read this first, and don't raise these again.
 
+### With no terminal, `--sudo` runs one `sudo -v` for each command
+- Kind: deferred (1.68)
+- What the operator sees: `statblk --sudo` (cron, ssh without `-t`) makes one multiCMD call for `lsblk` and one for
+  each disk's `smartctl`, and each call runs its own `sudo -v`. With multiCMD 1.72, where `sudo -v` fails, a call's
+  commands run as `sudo -n`, so a password sudo counts one failed login a call: with three disks four on sudo 1.8.23,
+  and on the other versions three, which locks the account at pam_faillock's `deny=3` (measured by multiCMD 1.72's
+  final review, 2026-11-28; 1.67 with multiCMD 1.70 or 1.71 the same or more).
+- Why: the commands are sent one call at a time.
+- Plan (1.68): sudo only where it is needed (the `smartctl` commands), in one multiCMD call, so a run makes one
+  `sudo -v`.
+- Revisit when: 1.68.
+- Noted: 2026-11-28, multiCMD 1.72's final review; a deferral, not asked.
+
 ### The stuck-smartctl check sees only processes in statblk's /proc
 - Kind: known limitation
 - What the operator sees: statblk 1.58 starts no new smartctl on a disk where one older than `--timeout` is still
