@@ -1,7 +1,7 @@
 """--sudo through the real main() and the real multiCMD, with stand-ins for sudo, smartctl and lsblk that log how they
 were run: a run signs in once (one `sudo -v`), for the smartctl commands only, which start in one call, all at once.
-1.67 made one call, so one `sudo -v`, for lsblk and one for each disk: with a password sudo and no terminal each was a
-failed login (docs/limitations.md, 1.67's deferral)."""
+1.67 made one call, so one `sudo -v`, for each command: lsblk, then each disk's smartctl (on macOS diskutil and mount
+too): with a password sudo and no terminal each was a failed login (the deferral of commit 0ef3ab6)."""
 import os
 import re
 import stat
@@ -110,10 +110,11 @@ def test_every_smartctl_runs_at_once(monkeypatch, capsys, tmp_path):
 
 
 def test_the_timeout_starts_once_sudo_has_signed_in(monkeypatch, capsys, tmp_path):
-    # A password typed at sudo -v's prompt takes longer than --timeout: the smartctl commands still get all of it. 1.67's
-    # one deadline for the refresh started before, so they were joined with none left and read TIMEOUT.
+    # A password typed at sudo -v's prompt takes longer than --timeout: the smartctl commands still get all of it. Each
+    # takes 0.5 s, so a deadline that started before the sign-in (1.67's order) is over when they are joined, with them
+    # still running: every disk reads TIMEOUT. With the clock started after it they finish within the 1 s: OK.
     code, rows, asked = _sudo_run(monkeypatch, capsys, tmp_path, ["-o", "NAME,SMART", "-t", "1"], devices=DISKS,
-                                  sign_in="sleep 1.5")
+                                  sign_in="sleep 1.5", smartctl="sleep 0.5")
     assert rows == [["sda", "OK"], ["sdb", "OK"], ["sdc", "OK"]]
     assert code == 0 and len(_signs_ins(asked)) == 1
 
