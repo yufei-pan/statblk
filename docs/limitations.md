@@ -30,8 +30,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   - On sudo 1.9.9 (Ubuntu 22.04) each refused `sudo -n smartctl` counts as a failed login (multiCMD's C312). With
     three disks, `statblk --sudo &` with nothing remembered, a run with no terminal and a password sudo, or one where
     `sudo -v` asks nothing but `smartctl` needs a password (`verifypw=any`, NOPASSWD rules that leave `smartctl`
-    out) leaves 3 records and locks the account at pam_faillock's `deny=3`; SMART reads `TIMEOUT` (some disks
-    `UNKNOWN`) and `--check` exits 1. 1.67 left 3 records in the no-terminal case too, and stopped the background job
+    out) leaves 3 records and locks the account at pam_faillock's `deny=3`; SMART reads `TIMEOUT` or
+    `UNKNOWN` and `--check` exits 1 or 3. 1.67 left 3 records in the no-terminal case too, and stopped the background job
     with 1 record.
   - `-w` with no terminal and a password sudo signs in once each refresh, and each failed sign-in counts as a failed
     login: the account locks at `deny=3` after three refreshes (one on sudo 1.9.9). 1.67 counted no fewer.
