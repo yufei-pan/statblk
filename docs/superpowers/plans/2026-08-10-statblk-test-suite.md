@@ -59,7 +59,7 @@
 - [ ] **Step 1: Commit production fixes if uncommitted**
 
 ```bash
-cd /mnt/klein/work/cas/statblk
+cd <cas checkout>/statblk
 git status -sb
 # If statblk.py / README.md show the P0/FSUSE%/watch/-w fixes, commit them:
 git add statblk.py README.md
