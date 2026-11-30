@@ -1082,8 +1082,7 @@ def filter_rows(rows, filter_patterns, invert_match):
 def start_smartctl(block_devices, timeout):
 	"""Start `smartctl -n standby -H` on the disk of each of block_devices that has SMART, every one in one multiCMD call
 	that does not wait: with --sudo (multiCMD.set_sudo) the only call that runs under sudo, so a refresh signs in once
-	(one `sudo -v`: on a terminal one password prompt, with none and a password sudo one failed login), and no call, so
-	no sudo, when no disk needs one. Returns {disk: its Task}, None for a disk where a smartctl older than timeout is
+	(one `sudo -v`), and no call, so no sudo, when no disk needs one. Returns {disk: its Task}, None for a disk where a smartctl older than timeout is
 	still running (find_stuck_smartctl), which gets no new one."""
 	smart_infos = {}
 	disks = []
@@ -1517,7 +1516,7 @@ def main():
 						help="Repeat output every SECONDS (watch mode). Equivalent to a trailing integer positional.")
 	parser.add_argument('--check', help="Health check: print the rows that need attention, and exit 1 if one has a problem (SMART failing, FSUSE%% >= --max_use, hung mount), else 3 if one could not be checked (SMART unreadable, FSUSE%% ERROR), if nothing could be (-x leaves out FSUSE%% and SMART, or the filters leave no row, or no block device is listed, or no row holds a value in FSUSE%% or SMART: said on stderr), or if a command that can hide what is checked did not answer in full (named on stderr); when all is healthy, print nothing (-j: the header row, -J: []) and exit 0", action="store_true")
 	parser.add_argument('--max_use', metavar='PCT', type=int, default=90, help="FSUSE%% at or above which --check reports a filesystem (default: 90)")
-	parser.add_argument('--sudo', help="Run smartctl as root with sudo, needed for SMART on many systems: one sudo -v a refresh (with no terminal and a password sudo, one failed login); lsblk, diskutil and mount run as you", action="store_true")
+	parser.add_argument('--sudo', help="Run smartctl as root with sudo, needed for SMART on many systems: one sudo -v a refresh; lsblk, diskutil and mount run as you. Where sudo cannot ask for a password (cron), run as root or as a user whose sudo rules are all NOPASSWD", action="store_true")
 	parser.add_argument('--show_zero_size_devices', help="Show devices with zero size", action="store_true")
 	parser.add_argument('--show_squashfs', help="Show squashfs images on loop devices (snaps, AppImages), hidden by default", action="store_true")
 	parser.add_argument('--show_empty_columns', help="Keep table columns that are empty for every row (hidden by default unless named in -o)", action="store_true")
