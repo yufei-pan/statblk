@@ -464,7 +464,7 @@ def get_macos_diskutil_info(timeout=0, unanswered=None):
 	if not IS_DARWIN:
 		return {}
 	info_map = {}
-	task = multiCMD.run_command(f"{DISKUTIL_PATH} info -all", timeout=timeout, quiet=True, return_object=True)
+	task = multiCMD.run_command(f"{DISKUTIL_PATH} info -all", timeout=timeout, quiet=True, return_object=True, use_sudo=False)
 	if task.returncode != 0 and unanswered is not None:
 		unanswered['diskutil'] = task.returncode
 	# Blank lines split one device's sections and lines of stars split devices: a device ends where the next one's
@@ -712,7 +712,7 @@ def parseMount(timeout=0, unanswered=None):
 			device_name, entry = parsed
 			mount_table[device_name].append(entry)
 	if IS_DARWIN:
-		task = multiCMD.run_command(MOUNT_PATH, timeout=timeout, quiet=True, return_object=True)
+		task = multiCMD.run_command(MOUNT_PATH, timeout=timeout, quiet=True, return_object=True, use_sudo=False)
 		if task.returncode != 0 and unanswered is not None:
 			unanswered['mount'] = task.returncode
 		for line in task.stdout:
@@ -1079,7 +1079,32 @@ def filter_rows(rows, filter_patterns, invert_match):
 	pattern = compile_filter_pattern(filter_patterns)
 	return [rows[0]] + [row for row in rows[1:] if any(pattern.search(field) for field in row) != bool(invert_match)]
 
-def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, best_only=False, 
+def start_smartctl(block_devices, timeout):
+	"""Start `smartctl -n standby -H` on the disk of each of block_devices that has SMART, every one in one multiCMD call
+	that does not wait: with --sudo (multiCMD.set_sudo) the only call that runs under sudo, so a refresh signs in once
+	(one `sudo -v`, the password prompt's on a terminal; with no terminal and a password sudo, one failed login), and no
+	call, so no sudo, when no disk needs one. Returns {disk: its Task}, None for a disk where a smartctl older than
+	timeout is still running (find_stuck_smartctl), which gets no new one."""
+	smart_infos = {}
+	disks = []
+	stuck_disks = None
+	for block_device in block_devices:
+		disk = get_partition_parent_name(block_device)
+		if disk in smart_infos or not has_smart(disk):
+			continue
+		if stuck_disks is None:
+			stuck_disks = find_stuck_smartctl(timeout) if timeout else set()
+		smart_infos[disk] = None
+		if os.path.realpath(disk) not in stuck_disks:
+			disks.append(disk)
+	if disks:
+		# max_threads=0: all at once, as one call each did (a call that does not wait runs one at a time by default)
+		tasks = multiCMD.run_commands([f'{SMARTCTL_PATH} -n standby -H {disk}' for disk in disks], timeout=timeout,
+			max_threads=0, quiet=True, wait_for_return=False, return_object=True)
+		smart_infos.update(zip(disks, tasks))
+	return smart_infos
+
+def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, best_only=False,
 					formated_only=False, show_zero_size_devices=False,show_squashfs=False,pseudo=False,tptDict=None,
 					full=False,active_only=False,output="all",exclude="",
 					filter_patterns=None,invert_match=False,match_devname_only=False,timeout=None,
@@ -1104,9 +1129,6 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 		unanswered = {}
 	if tptDict is None:
 		tptDict = {}
-	# One deadline for the whole refresh: a smartctl stuck in D-state on a dying
-	# disk can't be killed, so waiting `timeout` per partition would add up.
-	deadline = time.monotonic() + timeout if timeout else None
 	output_fields = resolve_output_fields(output, exclude)
 	if not output_fields:
 		print("No valid output fields specified.", file=sys.stderr)
@@ -1115,29 +1137,23 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 	output_fields_set = set(output_fields)
 	# Filters may need data that isn't a displayed column (-F needs FSTYPE).
 	collect_fields = (output_fields_set | {'FSTYPE'}) if formated_only else output_fields_set
+	block_devices = get_blocks()
+	for stale_device in [k for k in tptDict if k not in block_devices]:
+		del tptDict[stale_device]
+	smart_infos = start_smartctl(block_devices, timeout) if 'SMART' in output_fields_set and SMARTCTL_PATH else {}
+	smart_status = {}
+	# One deadline for the whole refresh: a smartctl stuck in D-state on a dying
+	# disk can't be killed, so waiting `timeout` per partition would add up. It starts
+	# once sudo has signed in (start_smartctl), so a password prompt takes none of it.
+	deadline = time.monotonic() + timeout if timeout else None
 	macos_info = {}
 	if IS_DARWIN and {'SIZE','FSTYPE','UUID','LABEL','MODEL','SERIAL','DISCARD'}.intersection(collect_fields):
 		macos_info = get_macos_diskutil_info(timeout=timeout, unanswered=unanswered)
 	if (not IS_DARWIN) and LSBLK_FIELDS.intersection(collect_fields):
 		lsblk_cmd = 'lsblk -b -n -p -o NAME,SIZE,FSTYPE,UUID,LABEL,MODEL,SERIAL -P'
-		lsblk_result = multiCMD.run_command(lsblk_cmd, timeout=timeout, quiet=True, wait_for_return=False, return_object=True)
-	block_devices = get_blocks()
-	for stale_device in [k for k in tptDict if k not in block_devices]:
-		del tptDict[stale_device]
-	smart_infos = {}  # None: an earlier smartctl on that disk is still stuck, so none was started
-	smart_status = {}
-	stuck_disks = None
+		lsblk_result = multiCMD.run_command(lsblk_cmd, timeout=timeout, quiet=True, wait_for_return=False, return_object=True,
+			use_sudo=False)
 	for block_device in block_devices:
-		if 'SMART' in output_fields_set and SMARTCTL_PATH:
-			parent_name = get_partition_parent_name(block_device)
-			if has_smart(parent_name):
-				if parent_name not in smart_infos:
-					if stuck_disks is None:
-						stuck_disks = find_stuck_smartctl(timeout) if timeout else set()
-					if os.path.realpath(parent_name) in stuck_disks:
-						smart_infos[parent_name] = None
-					else:
-						smart_infos[parent_name] = multiCMD.run_command(f'{SMARTCTL_PATH} -n standby -H {parent_name}',timeout=timeout,quiet=True,wait_for_return=False,return_object=True)
 		if block_device not in tptDict:
 			if IS_DARWIN:
 				tptDict[block_device] = get_read_write_rate_throughput_iter(block_device)
@@ -1501,7 +1517,7 @@ def main():
 						help="Repeat output every SECONDS (watch mode). Equivalent to a trailing integer positional.")
 	parser.add_argument('--check', help="Health check: print the rows that need attention, and exit 1 if one has a problem (SMART failing, FSUSE%% >= --max_use, hung mount), else 3 if one could not be checked (SMART unreadable, FSUSE%% ERROR), if nothing could be (-x leaves out FSUSE%% and SMART, or the filters leave no row, or no block device is listed, or no row holds a value in FSUSE%% or SMART: said on stderr), or if a command that can hide what is checked did not answer in full (named on stderr); when all is healthy, print nothing (-j: the header row, -J: []) and exit 0", action="store_true")
 	parser.add_argument('--max_use', metavar='PCT', type=int, default=90, help="FSUSE%% at or above which --check reports a filesystem (default: 90)")
-	parser.add_argument('--sudo', help="Run commands as root with sudo. Needed for querying SMART info.", action="store_true")
+	parser.add_argument('--sudo', help="Run smartctl as root with sudo, needed for SMART on many systems: one sudo -v a refresh (with no terminal and a password sudo, one failed login); lsblk, diskutil and mount run as you", action="store_true")
 	parser.add_argument('--show_zero_size_devices', help="Show devices with zero size", action="store_true")
 	parser.add_argument('--show_squashfs', help="Show squashfs images on loop devices (snaps, AppImages), hidden by default", action="store_true")
 	parser.add_argument('--show_empty_columns', help="Keep table columns that are empty for every row (hidden by default unless named in -o)", action="store_true")
