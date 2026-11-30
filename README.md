@@ -24,7 +24,7 @@ Optional shell tab completion:
 pip install 'statblk[completion]'
 ```
 
-Requires **Python 3.6+**. statblk carries a copy of [multiCMD](https://pypi.org/project/multiCMD/) (1.70): an installed multiCMD is used when it is at least as new, the copy otherwise.
+Requires **Python 3.6+**. statblk carries a copy of [multiCMD](https://pypi.org/project/multiCMD/) (1.75): an installed multiCMD is used when it is at least as new, the copy otherwise.
 
 ## Quick start
 
@@ -105,11 +105,11 @@ From the second watch refresh on, READ / WRITE are **live rates**: bytes transfe
 
 | Flag | Description |
 |------|-------------|
-| `-t`, `--timeout` | Time budget per refresh in seconds for `lsblk`, `smartctl` and `statvfs`; on macOS, how long `diskutil` and `mount` may each go without output (default: 2; fractions allowed; 0: no limit). A command it stops (`lsblk`, `diskutil`, `mount`) is named on stderr, with what it leaves missing, and so is one that is not found or fails (with `--check`, only when the run exits `1` or `3`) |
+| `-t`, `--timeout` | Time budget per refresh in seconds for `lsblk`, `smartctl` and `statvfs`, from once `--sudo` has signed in; on macOS, how long `diskutil` and `mount` may each go without output (default: 2; fractions allowed; 0: no limit). A command it stops (`lsblk`, `diskutil`, `mount`) is named on stderr, with what it leaves missing, and so is one that is not found or fails (with `--check`, only when the run exits `1` or `3`) |
 | `-w`, `--watch SECONDS` | Repeat output every SECONDS (watch mode; fractions allowed, e.g. `0.5`) |
 | `--check` | Health check: print only the rows that need attention (exit 1 problem, 3 unknown), or print nothing (`-j`: the header row, `-J`: `[]`) and exit 0 when healthy; a run left nothing to judge exits 3 with why on stderr (see [Health check](#health-check)) |
 | `--max_use PCT` | FSUSE% at or above which `--check` reports a filesystem (default: 90) |
-| `--sudo` | Run external commands via `sudo` (needed for SMART on many systems). `smartctl` is also looked up in `/usr/sbin`, `/sbin`, `/usr/local/sbin` when it isn't on `PATH` |
+| `--sudo` | Run `smartctl` via `sudo` (needed for SMART on many systems): every disk's in one call, so a refresh signs in once (one `sudo -v`); `lsblk`, `diskutil` and `mount` run as you (an `lsblk` built without libudev then leaves an unmounted filesystem's `FSTYPE` blank, `UUID` and `LABEL` too where /dev/disk has no links: run statblk as root there). With no terminal (cron, `ssh` without `-t`) sudo cannot ask for a password, so run as root or as a user whose sudo rules are all NOPASSWD: a password rule makes `sudo -v` fail, which prints sudo's refusal and may count as a failed login, and SMART reads `UNKNOWN` or `TIMEOUT` where `smartctl` itself needs the password ([docs/limitations.md](docs/limitations.md)). `smartctl` is also looked up in `/usr/sbin`, `/sbin`, `/usr/local/sbin` when it isn't on `PATH` |
 | `--debug` | Print suppressed exceptions to stderr |
 | `-V`, `--version` | Show version and exit |
 
@@ -170,6 +170,13 @@ Uses sysfs, `/proc/self/mountinfo`, `lsblk`, and optionally `smartctl`.
 ### macOS
 
 Uses `diskutil` and `mount`, found in `/usr/sbin` and `/sbin` too when `PATH` lacks them (cron's does). READ and WRITE are blank (`null` in `-J`): macOS has no per-device throughput to read, so `-A` filters nothing. APFS snapshot nodes such as the sealed system volume (`disk3s1s1` on `/`) are listed. Every device is listed, mounted or not, except one whose size reads 0 (shown with `--show_zero_size_devices`). `DISCARD` is `diskutil`'s `Solid State`.
+
+## Upgrading to 1.68 from 1.67
+
+- `--sudo` runs only `smartctl` under sudo, every disk's in one call, so a run signs in once (one `sudo -v`), where 1.67 signed in for `lsblk` and for each disk (on macOS also for `diskutil` and `mount`). With a password sudo and no terminal (cron, `ssh` without `-t`) SMART is still not read, but the run ends sooner and, on most sudo versions, counts fewer failed logins than 1.67, which could lock the account at pam_faillock's `deny=3` in one run. For cron use root or a user whose sudo rules are all NOPASSWD: a NOPASSWD rule for `smartctl` beside a password rule reads SMART, but `sudo -v` still fails, so sudo's refusal is printed on every run and may count as a failed login. A run with no SMART to read (`-x SMART`, no hardware disk) runs no sudo at all.
+- `--timeout` counts from once sudo has signed in, so a slow sign-in no longer leaves `smartctl` and `lsblk` no time (1.67 showed `TIMEOUT`).
+- `lsblk` (and on macOS `diskutil` and `mount`) run as you with `--sudo`. They read what any user can (udev's records, which an `lsblk` built with libudev takes for every device sysfs lists: EL, Ubuntu and Debian's are). An `lsblk` built without libudev (Alpine's) leaves an unmounted filesystem's `FSTYPE` blank (`UUID` and `LABEL` too where /dev/disk has no links) where 1.67's `sudo lsblk` read them from the disk, and `-F` then hides it: run statblk as root there.
+- The embedded multiCMD is now 1.75, and with it how `smartctl` runs under sudo on a terminal: as `sudo -n`, after a `sudo -v` that asks for the password in the foreground. `statblk --sudo &` with nothing remembered asks nothing and reads no SMART (`UNKNOWN` or `TIMEOUT`), where 1.67 stopped the job. A sudo that signs in with no question (an ssh agent, Kerberos) can be refused where it remembers nothing (in a background job, or on a terminal with `timestamp_timeout=0`; not on sudo 1.9.9), where 1.67 read SMART; give `smartctl` a NOPASSWD rule, or for a background job run statblk in the foreground. What sudo 1.9.9 counts as a failed login is in [docs/limitations.md](docs/limitations.md).
 
 ## Upgrading to 1.67 from 1.66
 
