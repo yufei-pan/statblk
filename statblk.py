@@ -1082,9 +1082,9 @@ def filter_rows(rows, filter_patterns, invert_match):
 def start_smartctl(block_devices, timeout):
 	"""Start `smartctl -n standby -H` on the disk of each of block_devices that has SMART, every one in one multiCMD call
 	that does not wait: with --sudo (multiCMD.set_sudo) the only call that runs under sudo, so a refresh signs in once
-	(one `sudo -v`, the password prompt's on a terminal; with no terminal and a password sudo, one failed login), and no
-	call, so no sudo, when no disk needs one. Returns {disk: its Task}, None for a disk where a smartctl older than
-	timeout is still running (find_stuck_smartctl), which gets no new one."""
+	(one `sudo -v`: on a terminal one password prompt, with none and a password sudo one failed login), and no call, so
+	no sudo, when no disk needs one. Returns {disk: its Task}, None for a disk where a smartctl older than timeout is
+	still running (find_stuck_smartctl), which gets no new one."""
 	smart_infos = {}
 	disks = []
 	stuck_disks = None
