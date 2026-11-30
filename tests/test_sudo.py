@@ -1,7 +1,8 @@
 """--sudo through the real main() and the real multiCMD, with stand-ins for sudo, smartctl and lsblk that log how they
 were run: a run signs in once (one `sudo -v`), for the smartctl commands only, which start in one call, all at once.
 1.67 made one call, so one `sudo -v`, for each command: lsblk, then each disk's smartctl (on macOS diskutil and mount
-too): with a password sudo and no terminal each was a failed login (the deferral of commit 0ef3ab6)."""
+too): with a password sudo and no terminal each sign-in failed, and each could count as a failed login (the deferral
+of commit 0ef3ab6)."""
 import os
 import re
 import stat
