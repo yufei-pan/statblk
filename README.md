@@ -105,11 +105,11 @@ From the second watch refresh on, READ / WRITE are **live rates**: bytes transfe
 
 | Flag | Description |
 |------|-------------|
-| `-t`, `--timeout` | Time budget per refresh in seconds for `lsblk`, `smartctl` and `statvfs`; on macOS, how long `diskutil` and `mount` may each go without output (default: 2; fractions allowed; 0: no limit). A command it stops (`lsblk`, `diskutil`, `mount`) is named on stderr, with what it leaves missing, and so is one that is not found or fails (with `--check`, only when the run exits `1` or `3`) |
+| `-t`, `--timeout` | Time budget per refresh in seconds for `lsblk`, `smartctl` and `statvfs`, from once `--sudo` has signed in; on macOS, how long `diskutil` and `mount` may each go without output (default: 2; fractions allowed; 0: no limit). A command it stops (`lsblk`, `diskutil`, `mount`) is named on stderr, with what it leaves missing, and so is one that is not found or fails (with `--check`, only when the run exits `1` or `3`) |
 | `-w`, `--watch SECONDS` | Repeat output every SECONDS (watch mode; fractions allowed, e.g. `0.5`) |
 | `--check` | Health check: print only the rows that need attention (exit 1 problem, 3 unknown), or print nothing (`-j`: the header row, `-J`: `[]`) and exit 0 when healthy; a run left nothing to judge exits 3 with why on stderr (see [Health check](#health-check)) |
 | `--max_use PCT` | FSUSE% at or above which `--check` reports a filesystem (default: 90) |
-| `--sudo` | Run external commands via `sudo` (needed for SMART on many systems). `smartctl` is also looked up in `/usr/sbin`, `/sbin`, `/usr/local/sbin` when it isn't on `PATH` |
+| `--sudo` | Run `smartctl` via `sudo` (needed for SMART on many systems): every disk's in one call, so a refresh signs in once (one `sudo -v`); `lsblk`, `diskutil` and `mount` run as you. With no terminal (cron) a password sudo cannot ask: SMART reads `UNKNOWN` and the run counts one failed login (sudo 1.9.9: one more per disk), so give `smartctl` a NOPASSWD rule there. `smartctl` is also looked up in `/usr/sbin`, `/sbin`, `/usr/local/sbin` when it isn't on `PATH` |
 | `--debug` | Print suppressed exceptions to stderr |
 | `-V`, `--version` | Show version and exit |
 
@@ -170,6 +170,13 @@ Uses sysfs, `/proc/self/mountinfo`, `lsblk`, and optionally `smartctl`.
 ### macOS
 
 Uses `diskutil` and `mount`, found in `/usr/sbin` and `/sbin` too when `PATH` lacks them (cron's does). READ and WRITE are blank (`null` in `-J`): macOS has no per-device throughput to read, so `-A` filters nothing. APFS snapshot nodes such as the sealed system volume (`disk3s1s1` on `/`) are listed. Every device is listed, mounted or not, except one whose size reads 0 (shown with `--show_zero_size_devices`). `DISCARD` is `diskutil`'s `Solid State`.
+
+## Upgrading to 1.68 from 1.67
+
+- `--sudo` runs only `smartctl` under sudo, every disk's in one call, so a run signs in once (one `sudo -v`; 1.67 ran one for `lsblk` and one per disk). With a password sudo and no terminal (cron, `ssh` without `-t`) a run with three disks counts one failed login where 1.67 counted three or four, which locked the account at pam_faillock's `deny=3`; sudo 1.9.9 (Ubuntu 22.04) still counts one per disk on top. SMART then reads `UNKNOWN` and `--check` exits 3 in about 2 s, where 1.67 showed `TIMEOUT` for some disks and exited 1 after about 10 s (on sudo 1.9.9 still `TIMEOUT` and exit 1, in about 4 s). A run with no SMART to read (`-x SMART`, no hardware disk) runs no sudo at all.
+- `--timeout` counts from once sudo has signed in, so a slow sign-in no longer leaves `smartctl` and `lsblk` no time (1.67 showed `TIMEOUT`).
+- `lsblk` (and on macOS `diskutil` and `mount`) run as you with `--sudo`. They read what any user can (udev's records); on a host without udev an unmounted filesystem's FSTYPE, UUID and LABEL can be blank where 1.67's `sudo lsblk` read them from the disk.
+- The embedded multiCMD is now 1.75, and with it how `smartctl` runs under sudo on a terminal: as `sudo -n`, after a `sudo -v` that asks for the password in the foreground. `statblk --sudo &` with nothing remembered reads `UNKNOWN` at once where 1.67 stopped the job. A sudo that signs in with no question (an ssh agent, Kerberos) is refused where it remembers nothing (in a background job, or with `timestamp_timeout=0`), where 1.67 read SMART; give `smartctl` a NOPASSWD rule there.
 
 ## Upgrading to 1.67 from 1.66
 

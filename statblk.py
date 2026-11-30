@@ -266,10 +266,10 @@ rc+F?G7"H6%R?l'8)sCY2U=\9WMa<\n!>Y4o'QW?;H[<,oF$iCo]03m@QamW*6VZeSXM.eiSm<_$Hqh/
 Mm:1)Xd;#L=qOpp8"'''
 	exec(zlib.decompress(base64.a85decode(_SRC_B85)).decode("utf-8"), multiCMD.__dict__)
 
-version = '1.67'
+version = '1.68'
 VERSION = version
 __version__ = version
-COMMIT_DATE = '2026-11-25'
+COMMIT_DATE = '2026-11-30'
 
 # The sbin directories a non-root PATH often omits: smartmontools installs smartctl there (e.g. Debian), yet `--sudo`
 # exists exactly for non-root users who want SMART; and macOS keeps diskutil in /usr/sbin and mount in /sbin, where
