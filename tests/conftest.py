@@ -24,6 +24,16 @@ def _smartctl_call_through_a_faked_run_command(monkeypatch):
     monkeypatch.setattr(statblk.multiCMD, "run_commands", run_commands)
 
 
+@pytest.fixture(autouse=True)
+def _no_stopped_smartctl_recorded():
+    """The disks an end-of-refresh stop stopped a smartctl of are kept for the next refresh (statblk._STOPPED_SMARTCTL):
+    none from an earlier test."""
+    import statblk
+    statblk._STOPPED_SMARTCTL.clear()
+    yield
+    statblk._STOPPED_SMARTCTL.clear()
+
+
 @pytest.fixture
 def clock(monkeypatch):
     """statblk's clock, as a FakeClock the test moves (see fakes.py): time() 1000.0 at the start, monotonic() 400.0."""
