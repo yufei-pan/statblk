@@ -81,8 +81,8 @@ def test_age_comes_from_boot_clock_not_proc_uptime(tmp_path):
 
 
 def _list_in_order(monkeypatch, proc, descending):
-    """os.listdir(proc) answers its names in ascending or descending order: the kernel's /proc does not sort them, and a
-    file system's order is its own, so a test that wants a scan to meet one entry before another sets it."""
+    """os.listdir(proc) answers its names in ascending or descending order: the fake /proc here is a directory, whose order
+    is the file system's own, so a test that wants a scan to meet one entry before another sets it."""
     real_listdir = os.listdir
 
     def listdir(path):
