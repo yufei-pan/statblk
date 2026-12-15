@@ -12,6 +12,7 @@ starts)."""
 import json
 import os
 import resource
+import shlex
 import stat
 import sys
 import time
@@ -36,7 +37,7 @@ work = Path(args["work"])
 log = work / "log"
 log.write_text("")
 smartctl = work / "bin" / "smartctl"
-smartctl.write_text("#!/bin/sh\necho \"$4\" >> %s\n" % log + (
+smartctl.write_text("#!/bin/sh\necho \"$4\" >> %s\n" % shlex.quote(str(log)) + (
     "exec sleep 30\n" if args["hang"] else
     "sleep %s\necho 'SMART overall-health self-assessment test result: PASSED'\n" % args["delay"]))
 smartctl.chmod(smartctl.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
