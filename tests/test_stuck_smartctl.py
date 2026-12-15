@@ -114,34 +114,21 @@ def test_by_id_symlink_argument_resolves_to_the_disk(tmp_path, monkeypatch):
     assert statblk.find_stuck_smartctl(2, proc=str(tmp_path)) == {"/dev/sda"}
 
 
-def test_with_a_parent_only_its_own_children_count_of_any_age(tmp_path):
-    # -t 0: no age to tell a stuck smartctl by (0 is any age), and one of another tool that runs for a moment beside ours is
-    # not stuck: statblk asks for the smartctl it started itself (its children), which an earlier refresh could not stop.
-    make_proc_process(tmp_path, 41, ["smartctl", "-H", "/dev/sda"], age=1, ppid=7)  # ours
-    make_proc_process(tmp_path, 42, ["smartctl", "-H", "/dev/sdb"], age=30, ppid=1)  # another tool's, an old one
-    make_proc_process(tmp_path, 43, ["smartctl", "-H", "/dev/sdc"], age=1, ppid=8)  # another statblk's, a young one
-    assert statblk.find_stuck_smartctl(0, proc=str(tmp_path), parent=7) == {"/dev/sda"}
-    assert statblk.find_stuck_smartctl(0, proc=str(tmp_path)) == {"/dev/sda", "/dev/sdb", "/dev/sdc"}
-
-
-def test_with_a_parent_the_age_still_applies(tmp_path):
-    make_proc_process(tmp_path, 41, ["smartctl", "-H", "/dev/sda"], age=1, ppid=7)
-    assert statblk.find_stuck_smartctl(2, proc=str(tmp_path), parent=7) == set()
-    assert statblk.find_stuck_smartctl(0, proc=str(tmp_path), parent=7) == {"/dev/sda"}
-
-
-def test_a_smartctl_under_sudo_is_not_found_by_the_parent_but_by_its_age(tmp_path):
-    # under --sudo the smartctl can be sudo's child, so with a parent the check does not see it (as 1.70 at -t 0)
-    make_proc_process(tmp_path, 40, ["sudo", "smartctl", "-H", "/dev/sdb"], age=30, comm="sudo", ppid=7)
-    make_proc_process(tmp_path, 41, ["smartctl", "-H", "/dev/sdb"], age=30, ppid=40)
-    assert statblk.find_stuck_smartctl(0, proc=str(tmp_path), parent=7) == set()
-    assert statblk.find_stuck_smartctl(2, proc=str(tmp_path)) == {"/dev/sdb"}
+def test_a_young_smartctl_is_found_at_age_zero_under_sudo_or_not(tmp_path):
+    # 0 is any age: the stuck check of a stopped smartctl (stop_smartctl) asks for every one, with no age to tell it by.
+    # Under --sudo the smartctl is sudo's child (or an orphan, once sudo is gone), whoever started it: found all the same.
+    make_proc_process(tmp_path, 40, ["sudo", "smartctl", "-H", "/dev/sdb"], age=1, comm="sudo")
+    make_proc_process(tmp_path, 41, ["smartctl", "-H", "/dev/sdb"], age=1)
+    make_proc_process(tmp_path, 42, ["smartctl", "-H", "/dev/sdc"], age=1)
+    assert statblk.find_stuck_smartctl(0, proc=str(tmp_path)) == {"/dev/sdb", "/dev/sdc"}
+    assert statblk.find_stuck_smartctl(2, proc=str(tmp_path)) == set()
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads the kernel's /proc")
-def test_the_real_proc_gives_the_parent_in_the_field_the_check_reads(tmp_path, monkeypatch):
-    # The fakes above write the parent's pid where the kernel's /proc does (field 4); here a real child of this process
-    # is found by it, and its own child (a grandchild of ours) is not.
+def test_the_real_proc_shows_a_smartctl_whoever_started_it(tmp_path, monkeypatch):
+    # With the kernel's own /proc (its stat layout, a real boot clock): a smartctl that is a child of this process, one
+    # that is a shell's child (as sudo's, under --sudo), and one whose parent has gone (what is left once sudo is
+    # killed) are all found at age 0.
     monkeypatch.setattr(statblk, "_boot_seconds", REAL_BOOT_SECONDS)
     script = tmp_path / "smartctl"
     script.write_text("#!/bin/sh\nsleep 30\n")
@@ -149,15 +136,19 @@ def test_the_real_proc_gives_the_parent_in_the_field_the_check_reads(tmp_path, m
     child = subprocess.Popen([str(script), "-H", "/dev/null"], start_new_session=True)
     # `; true`: the shell starts the smartctl as its own child, and does not replace itself with it
     grandchild = subprocess.Popen(["/bin/sh", "-c", '"$0" -H /dev/zero; true', str(script)], start_new_session=True)
+    # the shell leaves at once: the smartctl it started in the background is an orphan
+    orphan = subprocess.Popen(["/bin/sh", "-c", '"$0" -H /dev/full & exit 0', str(script)], start_new_session=True)
     try:
-        for _ in range(200):  # up to 10 s for the grandchild to start
-            if "/dev/zero" in statblk.find_stuck_smartctl(0):
+        for _ in range(200):  # up to 10 s for the three to start
+            found = statblk.find_stuck_smartctl(0)
+            if {"/dev/null", "/dev/zero", "/dev/full"} <= found:
                 break
             time.sleep(0.05)
-        assert {"/dev/null", "/dev/zero"} <= statblk.find_stuck_smartctl(0)
-        assert statblk.find_stuck_smartctl(0, parent=os.getpid()) == {"/dev/null"}
-        assert statblk.find_stuck_smartctl(0, parent=grandchild.pid) == {"/dev/zero"}
+        assert {"/dev/null", "/dev/zero", "/dev/full"} <= found
     finally:
-        for process in (child, grandchild):  # each leads its own process group, with what it started
-            os.killpg(process.pid, signal.SIGKILL)
+        for process in (child, grandchild, orphan):  # each leads its own process group, with what it started
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except OSError:
+                pass
             process.wait()

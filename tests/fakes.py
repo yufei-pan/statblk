@@ -26,7 +26,8 @@ class FakeClock:
 
 class FakeCmdResult:
     """A multiCMD Task. alive=True: its thread is still running; join(timeout) then waits the whole timeout (on `clock`,
-    when given) unless it ends within it: at `ends_at` on the clock it is not alive, with the stdout and returncode given."""
+    when given) unless it ends within it: at `ends_at` on the clock it is not alive, with the stdout and returncode given.
+    Once stopped (Task.stop) a join ends it at once, as multiCMD's kill path does."""
 
     def __init__(self, stdout=None, returncode=0, alive=False, start_time=None, clock=None, ends_at=None):
         self.stdout = list(stdout or [])
@@ -41,12 +42,22 @@ class FakeCmdResult:
         self.stop = False
         self.clock = clock
         self.ends_at = ends_at
-        # self.stop as it was when join was last called
+        # self.stop as it was at the first join (the one its row made)
         self.stop_at_join = None
+        # the timeouts of the joins that came once it was stopped (not in join_timeouts): the end of a refresh waits for
+        # the smartctl it stopped (statblk.stop_smartctl)
+        self.stopped_joins = []
 
     def join(self, timeout=None):
+        if self.stop_at_join is None:
+            self.stop_at_join = self.stop
+        if self.stop:
+            # multiCMD ends a stopped command within milliseconds (its kill path), and it ends it as a command that
+            # never started: the clock does not move
+            self.stopped_joins.append(timeout)
+            self.alive = False
+            return
         self.join_timeouts.append(timeout)
-        self.stop_at_join = self.stop
         if self.clock is not None and self.alive:
             now = self.clock.now
             if self.ends_at is not None and self.ends_at <= now + timeout:
@@ -137,8 +148,8 @@ def make_sysfs_block(
     return block
 
 
-def make_proc_process(proc, pid, argv, age, *, comm="smartctl", boot=1000, uptime=None, ppid=1):
-    """Add proc/<pid>/{cmdline,stat} for a process that started `age` seconds ago, as a child of `ppid`.
+def make_proc_process(proc, pid, argv, age, *, comm="smartctl", boot=1000, uptime=None):
+    """Add proc/<pid>/{cmdline,stat} for a process that started `age` seconds ago.
 
     `boot` is the seconds-since-boot the test patches in as statblk._boot_seconds;
     `uptime` is what /proc/uptime says (lxcfs: a container's own, not the host's).
@@ -148,6 +159,6 @@ def make_proc_process(proc, pid, argv, age, *, comm="smartctl", boot=1000, uptim
     (proc / "uptime").write_text("%d 3000.00\n" % (boot if uptime is None else uptime))
     (d / "cmdline").write_bytes("\0".join(argv).encode() + b"\0")
     ticks = int((boot - age) * os.sysconf("SC_CLK_TCK"))
-    # field 3 is the state, field 4 the parent's pid, fields 5..21 are zeros here; starttime is field 22
-    (d / "stat").write_text("%d (%s) D %d %s%d 0 0\n" % (pid, comm, ppid, "0 " * 17, ticks))
+    # field 3 is the state, fields 4..21 are zeros here; starttime is field 22
+    (d / "stat").write_text("%d (%s) D %s%d 0 0\n" % (pid, comm, "0 " * 18, ticks))
     return d
