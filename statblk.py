@@ -1227,7 +1227,7 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 
 	smartctl starts only on the disks that a row decided before the starts reads: -M, a -D pattern, -v with no pattern,
 	and for an unmounted device -A's idle and a size of 0 leave a device out first (hidden_before_smart). Any other
-	filter (-F, a pattern without -D, a squashfs image, a mount's zero size or idle) drops a row after its SMART is read."""
+	filter (-F, a pattern without -D, a mount's zero size or idle) drops a row after its SMART is read."""
 	global _DEBUG_MODE
 	if debug:
 		_DEBUG_MODE = True
