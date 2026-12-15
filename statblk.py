@@ -1118,7 +1118,8 @@ def smartctl_cell(task, timeout, deadline_wall):
 	then it reads its answer, or TIMEOUT: still running, or stopped by multiCMD at --timeout (return code 124; a verdict
 	printed before is kept). One still running that had not started by then (Task.start_time None, or later;
 	stop_late_smartctl has stopped it) reads UNKNOWN: nobody could tell. One that has ended, whenever it started, reads
-	its answer. timeout: the seconds the refresh was given (not 0: no deadline came)."""
+	its answer; one stopped before it started has none and reads UNKNOWN. timeout: the seconds the refresh was given
+	(not 0: no deadline came)."""
 	if task.thread.is_alive():
 		started = task.start_time
 		if started is None or started > deadline_wall:
@@ -1177,9 +1178,9 @@ STUCK_AGE_WITH_NO_TIMEOUT = 60
 
 def start_smartctl(block_devices, timeout):
 	"""Start smartctl (start_smartctl_on) on the disk (smart_disk) of each of block_devices, as 1.71's start_smartctl did
-	(the same two parameters; block_devices is any iterable). A device with no /dev node here, or whose disk has none,
-	gets none (1.71 started one through its partitions). get_drives_info does not call it: it decides the disks once, for
-	the starts and for its rows (smart_disk), and calls start_smartctl_on."""
+	(the same two parameters; block_devices is any iterable). A device whose disk has no /dev node here gets none (1.71
+	started one through its partitions). get_drives_info does not call it: it decides the disks once, for the starts and
+	for its rows (smart_disk), and calls start_smartctl_on."""
 	block_devices = list(block_devices)  # an iterator would be used up by the first pass, and smart_disk looks in it too
 	listed = set(block_devices)
 	return start_smartctl_on([smart_disk(device, listed) for device in block_devices], timeout)
@@ -1225,9 +1226,10 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 	against what was read, so it can still drop a row whose value was not. A mount whose statvfs failed stays
 	too, with SIZE blank and FSUSE% ERROR (one that hung: TIMEOUT).
 
-	smartctl starts only on the disks that a row decided before the starts reads: -M, a -D pattern, -v with no pattern,
-	and for an unmounted device -A's idle and a size of 0 leave a device out first (hidden_before_smart). Any other
-	filter (-F, a pattern without -D, a mount's zero size or idle) drops a row after its SMART is read."""
+	smartctl starts only on the disks of the rows that survive the filters known before the starts: -M, a -D pattern, -v
+	with no pattern and, for an unmounted device, -A's idle and (on Linux, without show_zero_size_devices) a size of 0
+	leave a row out first (hidden_before_smart). Any other filter (-F, a pattern without -D, with -v too, a mount's zero
+	size or idle) drops a row after its SMART is read."""
 	global _DEBUG_MODE
 	if debug:
 		_DEBUG_MODE = True

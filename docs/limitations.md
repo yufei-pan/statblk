@@ -33,8 +33,9 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
     out) leaves 3 records and locks the account at pam_faillock's `deny=3`; SMART reads `TIMEOUT` or
     `UNKNOWN` and `--check` exits 1 or 3. 1.67 left 3 records in the no-terminal case too, and stopped the background job
     with 1 record.
-  - `-w` with no terminal and a password sudo signs in once each refresh, and each failed sign-in counts as a failed
-    login: the account locks at `deny=3` after three refreshes (one on sudo 1.9.9). 1.67 counted no fewer.
+  - `-w` with no terminal and a password sudo signs in once each refresh that starts a smartctl, and each failed
+    sign-in counts as a failed login: the account locks at `deny=3` after three refreshes (one on sudo 1.9.9). 1.67
+    counted no fewer.
   - With no terminal, a password rule beside a NOPASSWD rule for `smartctl` reads SMART, but `sudo -v` fails: sudo's
     refusal is printed on every run (cron mails it), and sudo 1.9.9 and 1.9.16 count one failed login a run (1.8.23
     and 1.9.5: none).
@@ -44,8 +45,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
     `lsblk`.
 - Why: statblk takes its sudo from the embedded multiCMD (1.75 and later), which signs in with `sudo -v` and then, on a terminal
   or where `sudo -v` failed, runs each command as `sudo -n`; telling "would ask" from "would not" takes running sudo
-  without `-n`, which hangs where nobody can answer, and `-n` is what sudo 1.9.9 counts (C311, C312). A refresh signs
-  in once, so `-w` does once a refresh.
+  without `-n`, which hangs where nobody can answer, and `-n` is what sudo 1.9.9 counts (C311, C312). A refresh that
+  starts a smartctl signs in once, so `-w` does once a refresh.
   `lsblk` runs as you because `sudo lsblk` was refused where sudo cannot ask, and with libudev reads nothing more as
   root. The `lsblk` case is from util-linux's source and `ldd`, not run on a real disk.
 - Workaround: root, or a user whose sudo rules are all NOPASSWD, for cron and `-w`; `sudo -v` in the foreground before
