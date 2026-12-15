@@ -77,8 +77,9 @@ smartctl.write_text("#!/bin/sh\necho \"$4 $$\" >> %s\n" % shlex.quote(str(log)) 
     "sleep %s\necho \"$4\" >> %s\necho 'SMART overall-health self-assessment test result: PASSED'\n" % (
         args["delay"], shlex.quote(str(answered)))))
 smartctl.chmod(smartctl.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-# names no host has, so that no smartctl of another process is on these disks (the check for a stuck smartctl looks at every one)
-names = ["statblktest%03d" % i for i in range(args["disks"])]
+# names no host has, with this process's id in them, so that no smartctl of another process (another run of these tests on the
+# host too) is on these disks: the check for a stuck smartctl looks at every process
+names = ["statblktest%d-%03d" % (os.getpid(), i) for i in range(args["disks"])]
 for name in names:
     make_sysfs_block(work, name, size_sectors=8)
 redirect_sys_class_block(work, Patch())
