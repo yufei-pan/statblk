@@ -54,3 +54,41 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: someone hits one of them, or multiCMD changes C311 or C312.
 - Approved: chief's decision, 2026-11-30 (C325), not the user's words: one entry citing multiCMD's C311 and C312, with
   `-w` and lsblk without libudev folded in.
+
+### In a few narrow cases, a disk can get a second smartctl beside a stuck one
+- Kind: known limitation
+- What the operator sees: each case needs a smartctl stuck in uninterruptible I/O on a dying disk whose row is shown,
+  and its cell reads `TIMEOUT` or that smartctl's own answer:
+  - (a) under `--sudo`, with `-w` refreshes coming faster than sudo starts smartctl, two run at once on that disk
+    (1.71: one; 1.70: two as well);
+  - (b) a smartctl started late under the open-file limit and stopped at the refresh's deadline, stuck and younger than
+    `--timeout`, gets another at the next refresh;
+  - (c) a library caller's call at `-t 0` within 60 s of a call that left one that cannot be killed starts another, and
+    waits for it with no limit;
+  - (d) where the `/proc` scan runs out of file descriptors at a `--timeout`, another one starts (1.71 read the disk
+    `TIMEOUT`);
+  - (e) on macOS (no `/proc`), a smartctl that keeps printing past `--timeout` is not stopped, and the next refresh
+    starts another;
+  - (f) at `-t 0`, another process's healthy smartctl older than 60 s makes its disk read `TIMEOUT`, so `--check` exits
+    1, where 1.71 started its own (the default `-t 2` has counted one older than 2 s since 1.58).
+
+  1.71 kept each to one; 1.70 did as 1.72 or started more.
+- Why: 1.71 kept them to one with its record of the disks whose smartctl a refresh had stopped, the state three reviews
+  of 1.71 found faults in. 1.72's design check removed it, and 1.72 starts no smartctl on a disk no row reads (on its
+  probe, unkillable smartctl on hidden disks: none started where 1.71 started 4 and 1.70 20).
+- Revisit when: an operator reports a disk with two stuck smartctl.
+- Approved: chief's decision C805, 2026-12-15 (not the user's words; the user may reverse it; it touches the release gate
+  of 2026-11-09, so the user is told): option (A), a known limitation with one README clause. Undo: "bring back a record
+  of the disks whose smartctl a refresh could not end".
+
+### `-F` still reads SMART for a disk whose rows it then hides
+- Kind: known limitation
+- What the operator sees: with `-F` (formatted only), a disk with no filesystem on it still gets its smartctl at each
+  refresh, and the refresh waits for it; under `--sudo`, a run whose only SMART disks are unformatted signs in and shows
+  only the header or the formatted rows. 1.70 and 1.71 the same; 1.72 decides `-M`, a `-D` pattern, `-v` with no
+  pattern, a size of 0 and `-A` for an unmounted device before the starts.
+- Why: deciding `-F` before the starts means waiting for lsblk's answer first, a serial wait in every refresh (0.00 to
+  0.01 s measured here), and a hung lsblk would then hold every start to the deadline.
+- Revisit when: an operator reports it, or lsblk's answer comes before the starts for another reason.
+- Approved: chief's decision C804, 2026-12-15 (not the user's words; the user may reverse it): option (A), a known
+  limitation with the README sentence 1.72 has. Undo: "wait for lsblk before statblk starts smartctl".
