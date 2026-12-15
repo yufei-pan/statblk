@@ -42,7 +42,7 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
     reads blank (`UUID` and `LABEL` too where /dev/disk has no links) and `-F` hides it, where 1.67's `sudo lsblk`
     read them from the disk. EL 7 to 9, Ubuntu and Debian link libudev, which answers from udev's records whoever runs
     `lsblk`.
-- Why: statblk takes its sudo from the embedded multiCMD 1.75, which signs in with `sudo -v` and then, on a terminal
+- Why: statblk takes its sudo from the embedded multiCMD (1.75 and later), which signs in with `sudo -v` and then, on a terminal
   or where `sudo -v` failed, runs each command as `sudo -n`; telling "would ask" from "would not" takes running sudo
   without `-n`, which hangs where nobody can answer, and `-n` is what sudo 1.9.9 counts (C311, C312). A refresh signs
   in once, so `-w` does once a refresh.
@@ -53,3 +53,17 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: someone hits one of them, or multiCMD changes C311 or C312.
 - Approved: chief's decision, 2026-11-30 (C325), not the user's words: one entry citing multiCMD's C311 and C312, with
   `-w` and lsblk without libudev folded in.
+
+### Loose ends of the SMART deadline with starts that wait
+- Kind: deferred (1.70)
+- What the operator sees: with `-t 0` (no limit), `-w`, more disks than the open-file limit lets smartctl run for at once, and a
+  disk whose row is not shown (`-M`, a `-D` pattern), a smartctl still waiting to start is not stopped at the end of the refresh, so
+  it can start beside the next refresh's own smartctl on that disk (1.68 the same at `-t 0`, which has no stuck check). The
+  tests' fake clock gives `time` and `monotonic` one value, so a mix-up of the two clocks would pass them; the wait for a free
+  descriptor is tested only through fakes; no test has two stuck disks at once.
+- Why: found by 1.69's re-review after its second fix round; the step back there judged the deadline's rule the minimum, so
+  these went to the next version, none worse than 1.68.
+- Plan (1.70): stop starts still waiting at the end of every refresh, `-t 0` included; a fake clock with its own monotonic base;
+  one real test with a lowered open-file limit; one with two stuck disks.
+- Revisit when: 1.70, started right after 1.69 is released.
+- Noted: 2026-12-14, 1.69's re-review and its second opinions; a deferral, not asked.

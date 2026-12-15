@@ -401,19 +401,35 @@ def test_sysfs_caches_refresh_between_calls(tmp_path, monkeypatch):
     assert second[1:] == [["sda", "Yes"]]
 
 
-def test_stuck_smartctl_waited_once_and_marked_timeout(tmp_path, monkeypatch):
-    # smartctl in D-state on a dying disk: terminate/kill can't reap it.
+@pytest.mark.parametrize("start, smart, joins", [(900.0, "TIMEOUT", 2), (1001.5, "TIMEOUT", 2), (None, "UNKNOWN", 1)],
+                         ids=["stuck", "started late, ran its timeout", "never started"])
+def test_smartctl_running_at_the_deadline_waited_once_and_marked(tmp_path, monkeypatch, clock, start, smart, joins):
+    # smartctl in D-state on a dying disk: terminate/kill can't reap it. One that started by the deadline (1002.0 on
+    # the fake clock) is waited for until its own timeout, then reads TIMEOUT; one that had not started (1.69: it
+    # waited for a free file descriptor) reads UNKNOWN. Each disk's partitions share one wait and one value.
     make_sysfs_block(tmp_path, "sda", size_sectors=1)
     _patch_linux_basics(
         monkeypatch, devices=["/dev/sda1", "/dev/sda2", "/dev/sda3"], mounts=defaultdict(list)
     )
     redirect_sys_class_block(tmp_path, monkeypatch)
     monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
-    stuck = FakeCmdResult([], None, alive=True)
-    _patch_multicmd(monkeypatch, stuck)
+    running = FakeCmdResult([], None, alive=True, start_time=start, clock=clock)
+    _patch_multicmd(monkeypatch, running)
     rows = statblk.get_drives_info(output="NAME,SMART", timeout=2)
-    assert rows[1:] == [["sda1", "TIMEOUT"], ["sda2", "TIMEOUT"], ["sda3", "TIMEOUT"]]
-    assert len(stuck.join_timeouts) == 1
+    assert rows[1:] == [["sda1", smart], ["sda2", smart], ["sda3", smart]]
+    assert len(running.join_timeouts) == joins
+
+
+def test_lsblk_starts_before_the_smartctl_commands(tmp_path, monkeypatch):
+    # Their starts wait for a free file descriptor, in line: lsblk, started after hundreds of them, could miss the
+    # deadline and leave FSTYPE, UUID, MODEL and SERIAL blank.
+    make_sysfs_block(tmp_path, "sda", size_sectors=1)
+    _patch_linux_basics(monkeypatch, devices=["/dev/sda", "/dev/sda1"], mounts=defaultdict(list))
+    redirect_sys_class_block(tmp_path, monkeypatch)
+    monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
+    commands = _patch_multicmd(monkeypatch, FakeCmdResult(['NAME="/dev/sda" SIZE="1000" MODEL="M" SERIAL="S"']))
+    statblk.get_drives_info(output="NAME,SMART,SERIAL", timeout=2)
+    assert [command.split()[0] for command in commands] == ["lsblk", "/usr/sbin/smartctl"]
 
 
 def test_disk_with_stuck_smartctl_gets_no_new_one(tmp_path, monkeypatch):

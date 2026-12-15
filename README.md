@@ -24,7 +24,7 @@ Optional shell tab completion:
 pip install 'statblk[completion]'
 ```
 
-Requires **Python 3.6+**. statblk carries a copy of [multiCMD](https://pypi.org/project/multiCMD/) (1.75): an installed multiCMD is used when it is at least as new, the copy otherwise.
+Requires **Python 3.6+**. statblk carries a copy of [multiCMD](https://pypi.org/project/multiCMD/) (1.83): an installed multiCMD is used when it is at least as new, the copy otherwise.
 
 ## Quick start
 
@@ -105,7 +105,7 @@ From the second watch refresh on, READ / WRITE are **live rates**: bytes transfe
 
 | Flag | Description |
 |------|-------------|
-| `-t`, `--timeout` | Time budget per refresh in seconds for `lsblk`, `smartctl` and `statvfs`, from once `--sudo` has signed in; on macOS, how long `diskutil` and `mount` may each go without output (default: 2; fractions allowed; 0: no limit). A command it stops (`lsblk`, `diskutil`, `mount`) is named on stderr, with what it leaves missing, and so is one that is not found or fails (with `--check`, only when the run exits `1` or `3`) |
+| `-t`, `--timeout` | Time budget per refresh in seconds for `lsblk`, `smartctl` and `statvfs`, from once `--sudo` has signed in (a smartctl that had to wait to start gets its own from its start, so a refresh can run one more budget past its deadline); on macOS, how long `diskutil` and `mount` may each go without output (default: 2; fractions allowed; 0: no limit). A command it stops (`lsblk`, `diskutil`, `mount`) is named on stderr, with what it leaves missing, and so is one that is not found or fails (with `--check`, only when the run exits `1` or `3`) |
 | `-w`, `--watch SECONDS` | Repeat output every SECONDS (watch mode; fractions allowed, e.g. `0.5`) |
 | `--check` | Health check: print only the rows that need attention (exit 1 problem, 3 unknown), or print nothing (`-j`: the header row, `-J`: `[]`) and exit 0 when healthy; a run left nothing to judge exits 3 with why on stderr (see [Health check](#health-check)) |
 | `--max_use PCT` | FSUSE% at or above which `--check` reports a filesystem (default: 90) |
@@ -170,6 +170,10 @@ Uses sysfs, `/proc/self/mountinfo`, `lsblk`, and optionally `smartctl`.
 ### macOS
 
 Uses `diskutil` and `mount`, found in `/usr/sbin` and `/sbin` too when `PATH` lacks them (cron's does). READ and WRITE are blank (`null` in `-J`): macOS has no per-device throughput to read, so `-A` filters nothing. APFS snapshot nodes such as the sealed system volume (`disk3s1s1` on `/`) are listed. Every device is listed, mounted or not, except one whose size reads 0 (shown with `--show_zero_size_devices`). `DISCARD` is `diskutil`'s `Solid State`.
+
+## Upgrading to 1.69 from 1.68
+
+- The embedded multiCMD is now 1.83. With more disks than the open-file limit lets smartctl run for at once (about 200 at the usual `ulimit -n` of 1,024), 1.68 read `UNKNOWN` for the rest (`--check` exited 3); now each runs as others end, and one that started late gets its own `--timeout` from its start (a refresh can run one more `--timeout` past its deadline, only where starts came late). One still waiting to start when the refresh's deadline comes reads `UNKNOWN` (`--check` exits 3; for many disks raise `-t` or `ulimit -n`); one that ran its `--timeout` without answering reads `TIMEOUT` (exit 1), as a stuck smartctl does, whether multiCMD stopped it or it was still running. On a glibc Python before 3.14 without `_ctypes` multiCMD's starts do not wait (its own limit, since 1.81), so there a disk past the limit reads `UNKNOWN`, as in 1.68.
 
 ## Upgrading to 1.68 from 1.67
 

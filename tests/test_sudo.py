@@ -120,6 +120,16 @@ def test_the_timeout_starts_once_sudo_has_signed_in(monkeypatch, capsys, tmp_pat
     assert code == 0 and len(_signs_ins(asked)) == 1
 
 
+def test_lsblk_starts_before_the_sign_in_and_still_answers_after_a_slow_one(monkeypatch, capsys, tmp_path):
+    # 1.69 starts lsblk before the smartctl commands (their starts wait in line for file descriptors), so before
+    # `sudo -v` signs in, which takes longer than --timeout here: lsblk needs no sudo and is not held by it, and
+    # its SERIAL is read; the smartctl commands still get all of --timeout once signed in.
+    code, rows, asked = _sudo_run(monkeypatch, capsys, tmp_path, ["-o", "NAME,SMART,SERIAL", "-t", "1"], devices=DISKS,
+                                  sign_in="sleep 1.5", smartctl="sleep 0.5")
+    assert rows == [["sda", "OK", "S-A"], ["sdb", "OK", ""], ["sdc", "OK", ""]]
+    assert code == 0 and len(_signs_ins(asked)) == 1 and sorted(_ran(asked)) == [f"smartctl {d}" for d in DISKS]
+
+
 def test_get_drives_info_starts_the_smartctl_commands_in_one_call_with_sudo_left_to_set_sudo(monkeypatch, tmp_path):
     # The library: one run_commands call for every disk's smartctl, none stuck, with use_sudo as set_sudo left it (not
     # given); lsblk through run_command, with use_sudo=False.
@@ -174,3 +184,38 @@ def test_mac_sudo_signs_in_once_for_smartctl_and_diskutil_and_mount_run_without_
     assert sorted(_ran(asked)) == sorted("smartctl " + disk for disk in disks)  # no diskutil, no mount
     assert all(row[1] == "OK" for row in rows) and any(row[2] for row in rows)  # MODEL from diskutil
     assert code == 0
+
+
+# The real multiCMD at the refresh's deadline (stand-ins, as above).
+
+def test_smartctl_that_hangs_reads_timeout_for_every_disk_and_check_exits_1(monkeypatch, capsys, tmp_path):
+    # multiCMD stops each at --timeout (return code 124) or it is still running when its row is read: either way
+    # TIMEOUT, whichever of the disks' rows the loop reached first (1.68 read some of the stopped ones UNKNOWN).
+    code, rows, asked = _sudo_run(monkeypatch, capsys, tmp_path, ["--check", "-o", "NAME,SMART", "-t", "0.5"],
+                                  devices=DISKS, smartctl="sleep 30")
+    assert [row[:2] for row in rows] == [["sda", "TIMEOUT"], ["sdb", "TIMEOUT"], ["sdc", "TIMEOUT"]]  # --check adds a column
+    assert code == 1
+
+
+def test_stop_late_smartctl_stops_a_start_that_waits_and_leaves_a_running_one(tmp_path):
+    # max_threads=1: the second command waits its turn (start_time None) while the first runs; a stopped one is skipped
+    # when its turn comes, never started: return code None. (A start that waits for a file descriptor is skipped the same.)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    sleeper = _script(bin_dir / "smartctl", "exec sleep 30\n")
+    first, queued = statblk.multiCMD.run_commands([sleeper, sleeper], timeout=0, max_threads=1, quiet=True,
+                                                  wait_for_return=False, return_object=True)
+    try:
+        for _ in range(100):  # up to 10 s for the first to start
+            if first.start_time is not None:
+                break
+            first.thread.join(0.1)
+        assert first.start_time is not None and queued.start_time is None
+        statblk.stop_late_smartctl({"/dev/sda": first, "/dev/sdb": queued, "/dev/sdc": None}, first.start_time + 1)
+        assert queued.stop and not first.stop
+    finally:
+        first.stop = True  # the running one: multiCMD kills it, and the queued one's turn comes
+    first.thread.join(10)
+    queued.thread.join(10)
+    assert not first.thread.is_alive() and not queued.thread.is_alive()
+    assert queued.start_time is None and queued.returncode is None
