@@ -39,7 +39,7 @@ def _stand_ins(monkeypatch, tmp_path, sign_in="", smartctl=""):
     monkeypatch.setattr(statblk.multiCMD, "USE_SUDO", statblk.multiCMD.USE_SUDO)  # put back after the test
     monkeypatch.setattr(statblk.os, "geteuid", lambda: 1000, raising=False)  # as a user: root needs no sudo (3.6's CI job)
     monkeypatch.setattr(statblk, "SMARTCTL_PATH", smartctl_path)
-    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than: set())
+    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than, parent=None: set())
     return log
 
 
@@ -141,7 +141,7 @@ def test_get_drives_info_starts_the_smartctl_commands_in_one_call_with_sudo_left
     monkeypatch.setattr(statblk, "is_block_device", lambda p: True)
     monkeypatch.setattr(statblk, "get_partition_parent_name", lambda p: p.rstrip("0123456789"))
     monkeypatch.setattr(statblk, "parseMount", lambda timeout=0, unanswered=None: {})
-    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than: set())
+    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than, parent=None: set())
     monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
     monkeypatch.setattr(statblk, "get_read_write_rate_throughput_iter", lambda p: iter(lambda: (0, 0), None))
     calls = []
@@ -219,3 +219,35 @@ def test_stop_late_smartctl_stops_a_start_that_waits_and_leaves_a_running_one(tm
     queued.thread.join(10)
     assert not first.thread.is_alive() and not queued.thread.is_alive()
     assert queued.start_time is None and queued.returncode is None
+
+
+def test_stop_smartctl_stops_what_runs_or_waits_and_leaves_what_ended(tmp_path):
+    # max_threads=2 of 3: two run, the third waits its turn (start_time None). The end of a refresh stops each one still
+    # running (multiCMD kills it) or waiting (skipped when its turn comes: return code None); one that ended, and a disk
+    # with no smartctl (None), are left alone.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    sleeper = _script(bin_dir / "smartctl", "exec sleep 30\n")
+    quick = _script(bin_dir / "quick", "echo ok\n")
+    first, second, queued = statblk.multiCMD.run_commands([sleeper] * 3, timeout=0, max_threads=2, quiet=True,
+                                                          wait_for_return=False, return_object=True)
+    ended, = statblk.multiCMD.run_commands([quick], timeout=0, quiet=True, wait_for_return=False, return_object=True)
+    try:
+        ended.thread.join(10)
+        for _ in range(100):  # up to 10 s for the first two to start
+            if first.start_time is not None and second.start_time is not None:
+                break
+            first.thread.join(0.1)
+        assert first.start_time is not None and second.start_time is not None and queued.start_time is None
+        assert not ended.thread.is_alive() and ended.returncode == 0
+        statblk.stop_smartctl({"/dev/sda": first, "/dev/sdb": second, "/dev/sdc": queued, "/dev/sdd": ended,
+                               "/dev/sde": None})
+        assert first.stop and second.stop and queued.stop and not ended.stop
+    finally:
+        for task in (first, second, queued):
+            task.stop = True
+    for task in (first, second, queued):
+        task.thread.join(10)
+        assert not task.thread.is_alive()
+    assert first.returncode is not None and second.returncode is not None  # killed
+    assert queued.start_time is None and queued.returncode is None  # never started

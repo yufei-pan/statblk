@@ -53,17 +53,3 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: someone hits one of them, or multiCMD changes C311 or C312.
 - Approved: chief's decision, 2026-11-30 (C325), not the user's words: one entry citing multiCMD's C311 and C312, with
   `-w` and lsblk without libudev folded in.
-
-### A smartctl on a disk whose row is not shown can outlive its refresh
-- Kind: deferred (1.71)
-- What the operator sees: with `-M` or a `-D` pattern, and `-w` shorter than `--timeout` or `-t 0`, a smartctl that started
-  on a disk none of whose rows is shown is neither read nor stopped at the end of its refresh, so if it still runs when the next
-  refresh comes, that refresh starts another beside it (the stuck check counts only runs older than `--timeout`, and `-t 0`
-  turns it off); a disk with a row shown is not affected. 1.69 the same.
-- Why: found by 1.70's final review; no worse than 1.69, so it went to the next version with the test gaps the same review
-  found (an unshown row whose smartctl started after the deadline; an assertion that a started smartctl is not stopped; a skip
-  where multiCMD's starts cannot wait, a Python built without `_ctypes`; two test comments).
-- Plan (1.71): at the end of every refresh, stop every smartctl still running (no row reads its result; one stuck in the
-  kernel is left to the stuck check, and at `-t 0`, where that check is off, no new one is started on a disk whose earlier smartctl still runs); the tests above, and a look at the margins of the two real tests' deadline assertions (tests/test_few_descriptors.py) under load.
-- Revisit when: 1.71, started right after 1.70 is released.
-- Noted: 2026-12-14, 1.70's final review and its second opinions; a deferral, not asked.

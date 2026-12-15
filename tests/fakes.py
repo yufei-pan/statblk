@@ -137,8 +137,8 @@ def make_sysfs_block(
     return block
 
 
-def make_proc_process(proc, pid, argv, age, *, comm="smartctl", boot=1000, uptime=None):
-    """Add proc/<pid>/{cmdline,stat} for a process that started `age` seconds ago.
+def make_proc_process(proc, pid, argv, age, *, comm="smartctl", boot=1000, uptime=None, ppid=1):
+    """Add proc/<pid>/{cmdline,stat} for a process that started `age` seconds ago, as a child of `ppid`.
 
     `boot` is the seconds-since-boot the test patches in as statblk._boot_seconds;
     `uptime` is what /proc/uptime says (lxcfs: a container's own, not the host's).
@@ -148,6 +148,6 @@ def make_proc_process(proc, pid, argv, age, *, comm="smartctl", boot=1000, uptim
     (proc / "uptime").write_text("%d 3000.00\n" % (boot if uptime is None else uptime))
     (d / "cmdline").write_bytes("\0".join(argv).encode() + b"\0")
     ticks = int((boot - age) * os.sysconf("SC_CLK_TCK"))
-    # field 3 is the state, fields 4..21 are zeros here; starttime is field 22
-    (d / "stat").write_text("%d (%s) D %s%d 0 0\n" % (pid, comm, "0 " * 18, ticks))
+    # field 3 is the state, field 4 the parent's pid, fields 5..21 are zeros here; starttime is field 22
+    (d / "stat").write_text("%d (%s) D %d %s%d 0 0\n" % (pid, comm, ppid, "0 " * 17, ticks))
     return d
