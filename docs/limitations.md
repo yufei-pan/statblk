@@ -57,7 +57,7 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 ### Loose ends of the SMART deadline with starts that wait
 - Kind: deferred (1.70)
 - What the operator sees: with `-t 0` (no limit), `-w`, more disks than the open-file limit lets smartctl run for at once, and a
-  disk whose row is not shown (`-M`, a pattern), a smartctl still waiting to start is not stopped at the end of the refresh, so
+  disk whose row is not shown (`-M`, a `-D` pattern), a smartctl still waiting to start is not stopped at the end of the refresh, so
   it can start beside the next refresh's own smartctl on that disk (1.68 the same at `-t 0`, which has no stuck check). The
   tests' fake clock gives `time` and `monotonic` one value, so a mix-up of the two clocks would pass them; the wait for a free
   descriptor is tested only through fakes; no test has two stuck disks at once.
