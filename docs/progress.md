@@ -8,7 +8,7 @@ Open work lives here and nowhere else (RULES, "Long work: the progress file"). E
 ## Open work
 
 ### statblk's next version
-- **The embedded multiCMD, 1.75 → 1.80** (multiCMD 1.76 to 1.80's Closed lines say "hpcp, statblk and statbtrfs take the new embed in their next versions"; no row here carried it until 2026-12-13): paste `multiCMD_min_zlib_a85.py` from v1.80 (compare against the tag's file), raise the version gate `< (1, 75)` to `(1, 80)`, one README line. In cas-toolbox an installed multiCMD runs (2026.51.1 pins 1.80 once statblk 1.68's suites pass with it installed); the embed reaches a copied statblk.py with no multiCMD installed. State: not started; starts after cas-toolbox's week-51 roll-up. From: multiCMD's release notes, not asked.
+- **The embedded multiCMD, 1.75 → 1.83** (multiCMD 1.76 to 1.83's Closed lines say "hpcp, statblk and statbtrfs take the new embed in their next versions"; no row here carried it until 2026-12-13; first written for 1.80, now 1.83, the newest multiCMD whose full gate passed with statblk 1.68's suites run beside it installed, 2026-12-14): paste `multiCMD_min_zlib_a85.py` from v1.83 (compare against the tag's file), raise the version gate `< (1, 75)` to `(1, 83)`, one README line. In cas-toolbox an installed multiCMD runs (2026.51.1 pins 1.80; week 52 may pin 1.83); the embed reaches a copied statblk.py with no multiCMD installed, and CI's jobs, which install no multiCMD. State: building since 2026-12-14 17:52 PST (b169sb, the main session's notes). From: multiCMD's release notes, not asked.
 
 ### Standing rows
 - **Deferred work** is in `docs/limitations.md` (entries of kind "deferred"); each names when it is revisited.
