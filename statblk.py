@@ -1118,8 +1118,9 @@ def smartctl_cell(task, timeout, deadline_wall):
 	then it reads its answer, or TIMEOUT: still running, or stopped by multiCMD at --timeout (return code 124; a verdict
 	printed before is kept). One still running that had not started by then (Task.start_time None, or later;
 	stop_late_smartctl has stopped it) reads UNKNOWN: nobody could tell. One that has ended, whenever it started, reads
-	its answer; one stopped before it started has none and reads UNKNOWN. timeout: the seconds the refresh was given
-	(not 0: no deadline came)."""
+	its verdict if it printed one; with none it reads TIMEOUT when multiCMD stopped it at --timeout (return code 124)
+	and UNKNOWN otherwise (one stopped before it started has no return code). timeout: the seconds the refresh was
+	given (not 0: no deadline came)."""
 	if task.thread.is_alive():
 		started = task.start_time
 		if started is None or started > deadline_wall:
@@ -1177,10 +1178,9 @@ def hidden_before_smart(mounted, rate, size, active_only, show_zero_size_devices
 STUCK_AGE_WITH_NO_TIMEOUT = 60
 
 def start_smartctl(block_devices, timeout):
-	"""Start smartctl (start_smartctl_on) on the disk (smart_disk) of each of block_devices, as 1.71's start_smartctl did
-	(the same two parameters; block_devices is any iterable). A device whose disk has no /dev node here gets none (1.71
-	started one through its partitions). get_drives_info does not call it: it decides the disks once, for the starts and
-	for its rows (smart_disk), and calls start_smartctl_on."""
+	"""Start smartctl (start_smartctl_on, which takes timeout) on the disk (smart_disk) of each of block_devices (any
+	iterable). A device whose disk has no /dev node here gets none. get_drives_info does not call it: it decides the
+	disks once, for the starts and for its rows (smart_disk), and calls start_smartctl_on."""
 	block_devices = list(block_devices)  # an iterator would be used up by the first pass, and smart_disk looks in it too
 	listed = set(block_devices)
 	return start_smartctl_on([smart_disk(device, listed) for device in block_devices], timeout)
@@ -1228,7 +1228,7 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 
 	smartctl starts only on the disks of the rows that survive the filters known before the starts: -M, a -D pattern, -v
 	with no pattern and, for an unmounted device, -A's idle and (on Linux, without show_zero_size_devices) a size of 0
-	leave a row out first (hidden_before_smart). Any other filter (-F, a pattern without -D, with -v too, a mount's zero
+	leave a row out first (hidden_before_smart). Any other filter (-F, a pattern without -D, also with -v, a mount's zero
 	size or idle) drops a row after its SMART is read."""
 	global _DEBUG_MODE
 	if debug:
@@ -1655,7 +1655,7 @@ def main():
 	parser.add_argument('-P','--pseudo', help="Include pseudo file systems as well (tmpfs / nfs / cifs etc.)", action="store_true")
 	parser.add_argument('-o','--output', help="Specify which output columns to print.Use comma to separate columns. default: all available", default="all", type=str)
 	parser.add_argument('-x','--exclude', help="Specify which output columns to exclude.Use comma to separate columns. default: none", default="", type=str)
-	parser.add_argument('-t','--timeout', help="Set command timeout in seconds (default: 2; 0: no limit)", default=2, type=float)
+	parser.add_argument('-t','--timeout', help="Set command timeout in seconds (default: 2; 0: no limit, but a disk reads TIMEOUT while another process's smartctl on it has run over 60 s)", default=2, type=float)
 	parser.add_argument('-w','--watch', metavar='SECONDS', type=float, default=None,
 						help="Repeat output every SECONDS (watch mode). Equivalent to a trailing integer positional.")
 	parser.add_argument('--check', help="Health check: print the rows that need attention, and exit 1 if one has a problem (SMART failing, FSUSE%% >= --max_use, hung mount), else 3 if one could not be checked (SMART unreadable, FSUSE%% ERROR), if nothing could be (-x leaves out FSUSE%% and SMART, or the filters leave no row, or no block device is listed, or no row holds a value in FSUSE%% or SMART: said on stderr), or if a command that can hide what is checked did not answer in full (named on stderr); when all is healthy, print nothing (-j: the header row, -J: []) and exit 0", action="store_true")
