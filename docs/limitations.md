@@ -89,6 +89,9 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Approved: chief's decision C805, 2026-12-15 (not the user's words; the user may reverse it; it touches the release gate
   of 2026-11-09, so the user is told): option (A), a known limitation with one README clause. Undo: "bring back a record
   of the disks whose smartctl a refresh could not end".
+- Confirmed for (f): chief's decision C809, 2026-12-15 (not the user's words; the user is told with the correction):
+  C805 stands on the corrected basis ((f) is worse than 1.70 too), with (f)'s own Why and Revisit line, and (f) said
+  plainly where `-t 0` is described. Undo: "take the 60-second age rule at -t 0 out of statblk again".
 
 ### `-F` still reads SMART for a disk whose rows it then hides
 - Kind: known limitation
