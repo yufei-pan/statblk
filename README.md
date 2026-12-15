@@ -173,7 +173,7 @@ Uses `diskutil` and `mount`, found in `/usr/sbin` and `/sbin` too when `PATH` la
 
 ## Upgrading to 1.70 from 1.69
 
-- Every refresh, `-t 0` too, stops each `smartctl` that is still waiting to start when it returns (more disks than the open-file limit lets run at once, and a disk whose row is not read: `-M`, a `-D` pattern), so in watch mode it never starts beside the next refresh's own on that disk. 1.69 did that only with a `--timeout`.
+- Every refresh, `-t 0` too, stops at its end each `smartctl` still waiting to start (more disks than the open-file limit lets run at once, and a disk none of whose rows is shown: `-M`, a `-D` pattern), so in watch mode it never starts beside the next refresh's own on that disk. 1.69 did that only with a `--timeout`.
 
 ## Upgrading to 1.69 from 1.68
 
