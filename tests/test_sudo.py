@@ -8,6 +8,7 @@ import re
 import shlex
 import signal
 import stat
+import threading
 import time
 
 import pytest
@@ -57,12 +58,32 @@ def _main(monkeypatch, capsys, argv, log):
     return code, [row for table in tables for row in table[1:]], asked
 
 
+class _WatchTime:
+    """statblk.time for a watch run of `refreshes` refreshes: the sleep after the last one raises KeyboardInterrupt (main()
+    ends there with 130), the others sleep as asked; everything else is the time module's."""
+
+    def __init__(self, refreshes):
+        self.left = refreshes
+
+    def sleep(self, seconds):
+        self.left -= 1
+        if self.left <= 0:
+            raise KeyboardInterrupt()
+        time.sleep(seconds)
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
 def _sudo_run(monkeypatch, capsys, tmp_path, argv, devices=("/dev/sda", "/dev/sda1", "/dev/sdb", "/dev/sdc", "/dev/loop0"),
-              sign_in="", smartctl=""):
-    """Linux: three disks (sda with a partition) and a loop device; main() with --sudo and argv."""
+              sign_in="", smartctl="", size_sectors=8, refreshes=None):
+    """Linux: three disks (sda with a partition) and a loop device; main() with --sudo and argv (a watch run, with
+    -w in argv, ends after `refreshes` refreshes)."""
     log = _stand_ins(monkeypatch, tmp_path, sign_in, smartctl)
     for name in ("sda", "sdb", "sdc"):
-        make_sysfs_block(tmp_path, name, size_sectors=8)
+        make_sysfs_block(tmp_path, name, size_sectors=size_sectors)
+    if refreshes:
+        monkeypatch.setattr(statblk, "time", _WatchTime(refreshes))
     make_sysfs_block(tmp_path, "loop0", size_sectors=8, with_device=False)
     redirect_sys_class_block(tmp_path, monkeypatch)
     monkeypatch.setattr(statblk, "IS_DARWIN", False)
@@ -102,6 +123,31 @@ def test_no_sudo_when_no_smartctl_runs(monkeypatch, capsys, tmp_path, argv, devi
     code, rows, asked = _sudo_run(monkeypatch, capsys, tmp_path, argv, devices=devices)
     assert asked == []  # 1.67: sudo -v and sudo lsblk
     assert rows and code == 0
+
+
+@pytest.mark.parametrize("argv, size_sectors", [
+    (["-v"], 8),  # -v with no pattern keeps no row
+    (["-A"], 8),  # the stand-in's throughput is 0: every disk is idle
+    ([], 0),  # every disk reads size 0, as an empty card reader does: hidden by default
+], ids=["-v", "-A, every disk idle", "every disk of size 0"])
+def test_no_sudo_when_every_row_is_dropped_on_what_is_in_hand_before_the_starts(monkeypatch, capsys, tmp_path, argv,
+                                                                                  size_sectors):
+    # these rows are dropped on a value read before the starts (sysfs, no wait), so no disk is read: no smartctl, and no
+    # sign-in either (1.72 as first built signed in, started one on each disk and waited for them, then showed nothing)
+    code, rows, asked = _sudo_run(monkeypatch, capsys, tmp_path, ["-o", "NAME,SMART"] + argv, devices=DISKS,
+                                  size_sectors=size_sectors)
+    assert asked == [] and rows == [] and code == 0
+
+
+def test_watch_mode_signs_in_for_the_first_refresh_only_when_every_disk_is_idle(monkeypatch, capsys, tmp_path):
+    # `-w` turns -A on from the second refresh, and these disks are idle (throughput 0): the first refresh shows them,
+    # reads each disk's SMART and signs in once; the next two show nothing, so they start nothing and sign in for nothing
+    # (1.72 as first built: one sign-in and one smartctl on each disk, every refresh)
+    code, rows, asked = _sudo_run(monkeypatch, capsys, tmp_path, ["-w", "0.01", "-o", "NAME,SMART"], devices=DISKS,
+                                  refreshes=3)
+    assert rows == [["sda", "OK"], ["sdb", "OK"], ["sdc", "OK"]]  # the first refresh's
+    assert len(_signs_ins(asked)) == 1 and sorted(_ran(asked)) == [f"smartctl {d}" for d in DISKS], asked
+    assert code == 130
 
 
 def test_every_smartctl_runs_at_once(monkeypatch, capsys, tmp_path):
@@ -232,7 +278,8 @@ def test_stop_late_smartctl_stops_a_start_that_waits_and_leaves_a_running_one(tm
 # disks no host has, with this process's id in the name, so that no smartctl of another process (cron, another run of this
 # test on the host) is on them: the check for a stuck smartctl looks at every process
 STUCK_DISKS = ["/dev/statblktest%d-%s" % (os.getpid(), name) for name in "abc"]
-FORKING_SUDO = 'echo "sudo $$ $*" >> {log}\n[ "$1" = -n ] && shift\n[ "$1" = -v ] && exit 0\n"$@" &\nwait $!\n'
+FORKING_SUDO = ('echo "sudo $$ $*" >> {log}\n[ "$1" = -n ] && shift\n[ "$1" = -v ] && exit 0\nsleep {delay}\n"$@" &\n'
+                'wait $!\n')
 
 
 def _signals_reach_nothing(proc, pgid, sig):
@@ -249,22 +296,17 @@ def _signals_reach_sudo_only(proc, pgid, sig):
         pass
 
 
-@pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="the check for a stuck smartctl reads /proc, which this system has not")
-@pytest.mark.parametrize("signals", [_signals_reach_nothing, _signals_reach_sudo_only],
-                         ids=["no signal reaches it", "sudo is killed and leaves it an orphan"])
-def test_a_stuck_smartctl_under_sudo_gets_no_new_one(monkeypatch, tmp_path, signals):
-    # `-w -t 3 --sudo` on three disks whose smartctl never answers and cannot be stopped. First two refreshes with -M,
-    # where no disk is mounted: no row, so no smartctl and no sudo at all (1.70 started one each a refresh, and 1.71
-    # stopped them at the end and waited 2.5 s). Then two refreshes that show the rows: the first starts one each and
-    # reads TIMEOUT after its 3 s; the next, once each is older than --timeout (with `-w 1` a second later, where sudo
-    # starts smartctl within that second: polled here, as at 1/32 of a CPU it took longer), finds them, under sudo or
-    # orphaned, and starts none: TIMEOUT at once. One smartctl per disk over the run.
+def _stuck_disks_under_sudo(monkeypatch, tmp_path, signals, wait="sleep 30", sudo_delay=0):
+    """STUCK_DISKS as three hardware disks, each with a stand-in smartctl that logs `disk pid` to the first file returned
+    and then runs `wait`, under a sudo that logs its own pid (and arguments) to the second, takes sudo_delay seconds,
+    and runs the smartctl as its own child; signals is multiCMD's _send. A smartctl stays a shell with a `sleep` child, as
+    a smartctl is a process of its own (comm "smartctl")."""
     log, sudo_log = tmp_path / "log", tmp_path / "sudo.log"
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    sudo = _script(bin_dir / "sudo", FORKING_SUDO.format(log=shlex.quote(str(sudo_log))))
-    # a stand-in smartctl stays a shell with a `sleep` child, as a smartctl is a process of its own (comm "smartctl")
-    smartctl = _script(bin_dir / "smartctl", f'echo "$4 $$" >> {shlex.quote(str(log))}\nsleep 30\n')
+    sudo = _script(bin_dir / "sudo", FORKING_SUDO.format(log=shlex.quote(str(sudo_log)), delay=sudo_delay))
+    smartctl = _script(bin_dir / "smartctl", f'echo "$4 $$" >> {shlex.quote(str(log))}\n{wait}\n'
+                                             'echo "SMART overall-health self-assessment test result: PASSED"\n')
     for name in (os.path.basename(disk) for disk in STUCK_DISKS):
         make_sysfs_block(tmp_path, name, size_sectors=8)
     redirect_sys_class_block(tmp_path, monkeypatch)
@@ -278,6 +320,35 @@ def test_a_stuck_smartctl_under_sudo_gets_no_new_one(monkeypatch, tmp_path, sign
     monkeypatch.setattr(statblk, "get_partition_parent_name", lambda p: p)
     monkeypatch.setattr(statblk, "parseMount", lambda timeout=0, unanswered=None: {})
     monkeypatch.setattr(statblk, "get_read_write_rate_throughput_iter", lambda p: iter(lambda: (0, 0), None))
+    return log, sudo_log
+
+
+def _kill_what_ran(log, sudo_log):
+    """Kill every stand-in the run started: each sudo leads its process group (multiCMD starts it so), and the smartctl and
+    its `sleep` are in it; an orphan is killed by its own pid."""
+    for line in sudo_log.read_text().splitlines() if sudo_log.exists() else []:
+        try:
+            os.killpg(int(line.split()[1]), signal.SIGKILL)
+        except OSError:
+            pass
+    for disk, pid in [line.split() for line in log.read_text().splitlines()] if log.exists() else []:
+        try:
+            os.kill(int(pid), signal.SIGKILL)
+        except OSError:
+            pass
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="the check for a stuck smartctl reads /proc, which this system has not")
+@pytest.mark.parametrize("signals", [_signals_reach_nothing, _signals_reach_sudo_only],
+                         ids=["no signal reaches it", "sudo is killed and leaves it an orphan"])
+def test_a_stuck_smartctl_under_sudo_gets_no_new_one(monkeypatch, tmp_path, signals):
+    # `-w -t 3 --sudo` on three disks whose smartctl never answers and cannot be stopped. First two refreshes with -M,
+    # where no disk is mounted: no row, so no smartctl and no sudo at all (1.70 started one each a refresh, and 1.71
+    # stopped them at the end and waited 2.5 s). Then two refreshes that show the rows: the first starts one each and
+    # reads TIMEOUT after its 3 s; the next, once each is older than --timeout (polled here, so that sudo's start of the
+    # smartctl is not in question: the test below is the case where it is), finds them, under sudo or orphaned, and
+    # starts none: TIMEOUT at once. One smartctl per disk over the run.
+    log, sudo_log = _stuck_disks_under_sudo(monkeypatch, tmp_path, signals)
     rows = []
     try:
         for _ in range(2):
@@ -298,13 +369,59 @@ def test_a_stuck_smartctl_under_sudo_gets_no_new_one(monkeypatch, tmp_path, sign
         for disk, pid in started:  # the premise: nothing stopped them
             os.kill(int(pid), 0)
     finally:
-        for line in sudo_log.read_text().splitlines() if sudo_log.exists() else []:
-            try:  # sudo leads its process group (multiCMD starts it so), and the smartctl and its `sleep` are in it
-                os.killpg(int(line.split()[1]), signal.SIGKILL)
-            except OSError:
-                pass
-        for disk, pid in [line.split() for line in log.read_text().splitlines()] if log.exists() else []:
-            try:
-                os.kill(int(pid), signal.SIGKILL)
-            except OSError:
-                pass
+        _kill_what_ran(log, sudo_log)
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="the check for a stuck smartctl reads /proc, which this system has not")
+def test_with_a_sudo_slower_than_the_refreshes_a_stuck_disk_has_two_smartctl_at_most(monkeypatch, tmp_path):
+    # Refreshes that come faster than sudo starts smartctl (`-w` short, a sudo that takes a moment to sign a command in):
+    # sudo takes 1 s before it starts the smartctl, so when the second refresh looks, right after the first has given up
+    # at its 2 s, the first's smartctl is 1 s old, not older than --timeout, and the disk gets a second one beside it
+    # (1.71 kept it to one, with its record of stopped disks; 1.70 started one each refresh). Once the first is older than
+    # --timeout the third refresh finds it and starts none: two at most per disk, which is what 1.72 does and its README
+    # says. (A refresh that comes late, as under load, finds the first already old: one then.)
+    log, sudo_log = _stuck_disks_under_sudo(monkeypatch, tmp_path, _signals_reach_nothing, sudo_delay=1)
+    tables = []
+    try:
+        for _ in range(3):
+            tables.append(statblk.get_drives_info(output="NAME,SMART", timeout=2))
+        started = [line.split()[0] for line in log.read_text().splitlines()]
+        counts = {disk: started.count(disk) for disk in STUCK_DISKS}
+        assert set(counts.values()) <= {1, 2}, counts
+        assert set(started) == set(STUCK_DISKS), counts
+        cells = {os.path.basename(disk): "TIMEOUT" for disk in STUCK_DISKS}
+        assert [{row[0]: row[1] for row in table[1:]} for table in tables] == [cells] * 3
+    finally:
+        _kill_what_ran(log, sudo_log)
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="the check for a stuck smartctl reads /proc, which this system has not")
+def test_with_no_timeout_a_smartctl_under_sudo_older_than_60_s_gets_no_new_one(monkeypatch, tmp_path):
+    # `-t 0 --sudo` with the real scan of /proc: with no --timeout to tell a stuck smartctl by, one older than 60 s counts
+    # as stuck (STUCK_AGE_WITH_NO_TIMEOUT). A call reads the three disks with no limit; the stand-ins, sudo's children, stay
+    # until released. While they run, a boot clock 61 s ahead makes them older than 60 s for the second call, which finds
+    # them: TIMEOUT at once, no new smartctl, no sudo at all (not even `sudo -v`). The first call then reads OK.
+    release = tmp_path / "release"
+    wait = f'n=0\nwhile [ ! -e {shlex.quote(str(release))} ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done'
+    log, sudo_log = _stuck_disks_under_sudo(monkeypatch, tmp_path, _signals_reach_nothing, wait=wait)
+    answers = {}
+    first = threading.Thread(target=lambda: answers.update(first=statblk.get_drives_info(output="NAME,SMART", timeout=0)))
+    try:
+        first.start()
+        for _ in range(600):  # up to 30 s for the three stand-ins to run
+            if log.exists() and len(log.read_text().splitlines()) == len(STUCK_DISKS):
+                break
+            time.sleep(0.05)
+        assert log.exists() and len(log.read_text().splitlines()) == len(STUCK_DISKS), "the stand-ins did not all start"
+        sudo_calls = sudo_log.read_text().splitlines()
+        real_boot = statblk._boot_seconds
+        monkeypatch.setattr(statblk, "_boot_seconds", lambda: real_boot() + 61)
+        second = statblk.get_drives_info(output="NAME,SMART", timeout=0)
+        assert {row[0]: row[1] for row in second[1:]} == {os.path.basename(disk): "TIMEOUT" for disk in STUCK_DISKS}
+        assert sudo_log.read_text().splitlines() == sudo_calls and len(log.read_text().splitlines()) == len(STUCK_DISKS)
+    finally:
+        release.write_text("")
+        first.join(60)
+        _kill_what_ran(log, sudo_log)
+    assert not first.is_alive()
+    assert {row[0]: row[1] for row in answers["first"][1:]} == {os.path.basename(disk): "OK" for disk in STUCK_DISKS}

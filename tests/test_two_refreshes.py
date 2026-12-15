@@ -22,13 +22,16 @@ CELLS = {disk[5:]: "OK" for disk in DISKS}
 @pytest.fixture
 def four_disks(monkeypatch, tmp_path):
     """Four fake disks, each with a stand-in smartctl that leaves a marker file as it starts (the disk's name, in the
-    directory the fixture returns) and answers PASSED after `sleep 0.3`. The real find_stuck_smartctl stays: it is what
-    these tests are about."""
+    directory the fixture returns), waits for as long as the file `hold` (beside that directory) exists, and answers
+    PASSED after `sleep 0.3`. The real find_stuck_smartctl stays: it is what these tests are about."""
     ready = tmp_path / "ready"
     ready.mkdir()
     smartctl = tmp_path / "smartctl"
-    smartctl.write_text("#!/bin/sh\n: > %s/${4##*/}\nsleep 0.3\n"
-                        "echo \"SMART overall-health self-assessment test result: PASSED\"\n" % shlex.quote(str(ready)))
+    # the wait is bounded (1200 x 0.05 s = 60 s, as long as the tests' own joins) so that a test that fails to release it
+    # leaves no stand-in running for ever
+    smartctl.write_text("#!/bin/sh\n: > %s/${4##*/}\nn=0\nwhile [ -e %s ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done\n"
+                        "sleep 0.3\necho \"SMART overall-health self-assessment test result: PASSED\"\n"
+                        % (shlex.quote(str(ready)), shlex.quote(str(tmp_path / "hold"))))
     smartctl.chmod(smartctl.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     for name in (disk[5:] for disk in DISKS):
         make_sysfs_block(tmp_path, name, size_sectors=8)
@@ -47,45 +50,63 @@ def _cells(rows):
     return {row[0]: row[1] for row in rows[1:]}
 
 
-# 30 s, not the default 2: the smartctl answers in 0.3 s, and with 1/32 of a CPU a stand-in missed a deadline of 2 s (15 of
-# 16 runs read TIMEOUT, in the fix round's loops)
+# 30 s, not the default 2: with 1/32 of a CPU a stand-in missed a deadline of 2 s (15 of 16 runs read TIMEOUT, in the
+# fix round's loops)
 @pytest.mark.parametrize("timeout", [None, 30], ids=["no timeout", "a timeout"])
-def test_a_call_while_another_reads_its_smartctl_reads_ok(four_disks, timeout):
-    # B starts once one of A's smartctl runs (up to 30 s for that, polled: a fixed pause could land before they started,
-    # and B would meet nothing), and A's run for 0.3 s: they are children of this process, running, and not stuck. One,
-    # not all four: where multiCMD starts commands through its exec wrapper (Python before 3.11), under load the four
-    # are rarely running at once.
+def test_a_call_while_another_reads_its_smartctl_reads_ok(four_disks, monkeypatch, timeout):
+    # B starts once one of A's smartctl runs (polled, up to 30 s: a fixed pause could land before they started, and B
+    # would meet nothing), and A's stand-ins are held until B's scan of /proc has looked at them, so that B always meets
+    # them running: B's scan, asked for any smartctl older than 0 s, sees them (recorded), and its own, for one older than
+    # --timeout (60 s at -t 0), does not count them: they are children of this process, running, not stuck.
+    ready = four_disks
+    hold = ready.parent / "hold"
+    hold.write_text("")
+    met = []
+    real_find_stuck_smartctl = statblk.find_stuck_smartctl
+
+    def find_stuck_smartctl(older_than):
+        if threading.current_thread().name == "B":
+            met.append(real_find_stuck_smartctl(0) if os.path.isdir("/proc/self") else set(DISKS))  # no /proc: no scan
+            hold.unlink()
+        return real_find_stuck_smartctl(older_than)
+    monkeypatch.setattr(statblk, "find_stuck_smartctl", find_stuck_smartctl)
     answers = {}
 
     def call(label):
         answers[label] = _cells(statblk.get_drives_info(output="NAME,SMART", timeout=timeout))
-    a = threading.Thread(target=call, args=("A",))
-    b = threading.Thread(target=call, args=("B",))
-    a.start()
-    if os.path.isdir("/proc/self"):
+    a = threading.Thread(target=call, args=("A",), name="A")
+    b = threading.Thread(target=call, args=("B",), name="B")
+    try:
+        a.start()
         for _ in range(600):
-            started = bool(set(DISKS) & statblk.find_stuck_smartctl(0))
-            if started:
+            if any(ready.iterdir()):
                 break
             time.sleep(0.05)
-    else:  # no /proc: nothing here finds a smartctl, so a pause only overlaps the two
-        time.sleep(0.1)
-        started = True
-    b.start()
-    a.join(60)
-    b.join(60)
+        assert any(ready.iterdir()), "none of A's smartctl started within 30 s: this run proves nothing"
+        b.start()
+        a.join(60)
+        b.join(60)
+    finally:
+        try:
+            hold.unlink()  # B's scan did, unless B never got that far
+        except FileNotFoundError:
+            pass
     assert answers == {"A": CELLS, "B": CELLS}
-    assert started, "none of A's smartctl was seen running within 30 s: this run proves nothing"
+    assert len(met) == 1 and set(DISKS) & met[0], "B's scan did not meet A's smartctl running: %s" % met
 
 
 @pytest.mark.parametrize("timeout", [None, 30], ids=["no timeout", "a timeout"])
-def test_a_call_that_shows_no_row_starts_no_smartctl_and_the_next_reads_ok(four_disks, timeout):
-    # -M with nothing mounted reads no row: it starts no smartctl (no stand-in leaves its marker, none runs), where 1.71
+def test_a_call_that_shows_no_row_starts_no_smartctl_and_the_next_reads_ok(four_disks, monkeypatch, timeout):
+    # -M with nothing mounted reads no row: it starts no smartctl (multiCMD is asked for none: a start that nothing
+    # joins may not have left its marker or shown in /proc yet, so what has run by now proves nothing), where 1.71
     # started four and stopped them at its end, and 1.70 left them running. The next call, at once, reads OK.
     ready = four_disks
+    asked = []
+    real_run_commands = statblk.multiCMD.run_commands
+    monkeypatch.setattr(statblk.multiCMD, "run_commands",
+                        lambda commands, *a, **k: asked.append(list(commands)) or real_run_commands(commands, *a, **k))
     assert statblk.get_drives_info(output="NAME,SMART", mounted_only=True, timeout=timeout)[1:] == []
-    assert list(ready.iterdir()) == []
-    if os.path.isdir("/proc/self"):  # no /proc: nothing here finds a smartctl
-        assert not set(DISKS) & statblk.find_stuck_smartctl(0)
+    assert asked == []
     assert _cells(statblk.get_drives_info(output="NAME,SMART", timeout=timeout)) == CELLS
+    assert len(asked) == 1 and len(asked[0]) == len(DISKS)
     assert sorted(marker.name for marker in ready.iterdir()) == sorted(disk[5:] for disk in DISKS)

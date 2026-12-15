@@ -113,7 +113,8 @@ def test_unreadable_or_vanished_pid_is_skipped(tmp_path, monkeypatch, descending
 def test_no_proc_is_an_empty_set(tmp_path, monkeypatch):
     make_proc_process(tmp_path, 41, ["smartctl", "-H", "/dev/sda"], age=30)
     assert statblk.find_stuck_smartctl(2, proc=str(tmp_path / "missing")) == set()
-    # no boot clock (macOS, odd platform): nothing to compare against
+    # a /proc but no boot clock (a platform that has one and not CLOCK_BOOTTIME; macOS has no /proc, and the scan returns
+    # at that, above, before it reaches the clock): nothing to compare against
     def no_clock():
         raise OSError("no CLOCK_BOOTTIME")
     monkeypatch.setattr(statblk, "_boot_seconds", no_clock)

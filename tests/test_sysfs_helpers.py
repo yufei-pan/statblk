@@ -98,7 +98,11 @@ def test_has_sysfs_device_and_the_parent_of_a_partition_with_no_dev_node(tmp_pat
      ["/dev/sda"]),
     (("/dev/sda",), None, {"sda": "NO SMARTCTL", "sda1": "NO SMARTCTL", "sda2": "NO SMARTCTL", "loop0": "", "loop0p1": ""},
      []),
-], ids=["no node", "the disk's node", "the disk's node, no smartctl"])
+    # a container given one partition's node (--device /dev/sda1) and the host's /sys: sda1 has a node, its disk has none, so
+    # there is no smartctl to run (1.72 as first built started one on /dev/sda, and under --sudo signed in for it)
+    (("/dev/sda1",), "/usr/sbin/smartctl", {"sda": "UNKNOWN", "sda1": "UNKNOWN", "sda2": "UNKNOWN", "loop0": "", "loop0p1": ""},
+     []),
+], ids=["no node", "the disk's node", "the disk's node, no smartctl", "a partition's node, not its disk's"])
 def test_smart_of_a_partition_with_no_dev_node_follows_its_disk_through_sysfs(tmp_path, monkeypatch, nodes, smartctl,
                                                                              expected, started):
     # The real has_sysfs_device() and get_partition_parent_name() on a fake sysfs tree: a partition that no longer traced

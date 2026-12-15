@@ -9,6 +9,7 @@ import statblk
 from fakes import FakeCmdResult, make_proc_process, make_sysfs_block, redirect_sys_class_block
 
 REAL_READ_DISCARD_SUPPORT = statblk.read_discard_support
+REAL_READ_SIZE = statblk.read_size
 REAL_READ_MODEL_AND_SERIAL = statblk.read_model_and_serial
 REAL_PARSE_MOUNT = statblk.parseMount
 REAL_THROUGHPUT_ITER = statblk.get_read_write_rate_throughput_iter
@@ -539,6 +540,136 @@ def test_a_plain_pattern_filters_after_smart_is_read_so_each_disk_gets_its_smart
                                                              "/usr/sbin/smartctl -n standby -H /dev/sdb"]
 
 
+def _smartctl_disks(commands):
+    """The disks the smartctl commands of a run were started on."""
+    return [c.rsplit(" ", 1)[1] for c in commands if "smartctl" in c]
+
+
+def _two_whole_disks(tmp_path, monkeypatch, mounts=None, sectors=(1, 1)):
+    """Hardware disks sda and sdb on a fake sysfs (the real read_size), smartctl answering PASSED, nothing mounted unless
+    mounts says so (device -> entries); returns the list the commands run are appended to."""
+    make_sysfs_block(tmp_path, "sda", size_sectors=sectors[0])
+    make_sysfs_block(tmp_path, "sdb", size_sectors=sectors[1])
+    _patch_linux_basics(monkeypatch, devices=["/dev/sda", "/dev/sdb"],
+                        mounts=defaultdict(list) if mounts is None else mounts)
+    monkeypatch.setattr(statblk, "get_partition_parent_name", lambda p: p)
+    monkeypatch.setattr(statblk, "read_size", REAL_READ_SIZE)
+    redirect_sys_class_block(tmp_path, monkeypatch)
+    monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
+    return _patch_multicmd(monkeypatch, FakeCmdResult(PASSED))
+
+
+@pytest.mark.parametrize("timeout", [0, 2], ids=["-t 0", "-t 2"])
+@pytest.mark.parametrize("filters", [dict(invert_match=True), dict(invert_match=True, match_devname_only=True)],
+                         ids=["-v", "-D -v"])
+def test_v_with_no_pattern_shows_no_row_and_starts_no_smartctl(tmp_path, monkeypatch, filters, timeout):
+    # `-v` alone keeps no row, so no disk is read: a smartctl on each (under --sudo, a sign-in) would be waited for and
+    # its row dropped for nothing, every refresh
+    commands = _two_whole_disks(tmp_path, monkeypatch)
+    assert statblk.get_drives_info(output="NAME,SMART", timeout=timeout, **filters) == [["NAME", "SMART"]]
+    assert _smartctl_disks(commands) == []
+
+
+@pytest.mark.parametrize("timeout", [0, 2], ids=["-t 0", "-t 2"])
+def test_a_whole_disk_of_size_0_gets_no_smartctl_unless_it_is_shown(tmp_path, monkeypatch, timeout):
+    # an empty card reader or optical drive: sysfs gives its size as 0 before any smartctl starts, so its row (hidden by
+    # default) needs none, every refresh; with --show_zero_size_devices the row is shown and reads one
+    commands = _two_whole_disks(tmp_path, monkeypatch, sectors=(0, 1))
+    assert statblk.get_drives_info(output="NAME,SMART", timeout=timeout)[1:] == [["sdb", "OK"]]
+    assert _smartctl_disks(commands) == ["/dev/sdb"]
+    commands.clear()
+    rows = statblk.get_drives_info(output="NAME,SMART", timeout=timeout, show_zero_size_devices=True)
+    assert rows[1:] == [["sda", "OK"], ["sdb", "OK"]]
+    assert sorted(_smartctl_disks(commands)) == ["/dev/sda", "/dev/sdb"]
+
+
+def test_active_only_leaves_an_idle_unmounted_disk_out_before_its_smartctl_starts(tmp_path, monkeypatch):
+    # watch mode turns -A on from the second refresh: an idle disk's row is dropped on its throughput, read before the
+    # starts, once a refresh (so each sample is the interval's rate, and a hidden disk's counter stays current too)
+    commands = _two_whole_disks(tmp_path, monkeypatch)
+    rates = {"sda": (0, 0), "sdb": (5, 0)}
+    reads = []
+
+    def throughput(path):
+        name = os.path.basename(path)
+        while True:
+            reads.append(name)
+            yield rates[name]
+    monkeypatch.setattr(statblk, "get_read_write_rate_throughput_iter", throughput)
+    tpt = {}
+    for _ in range(2):
+        rows = statblk.get_drives_info(output="NAME,SMART,READ", active_only=True, timeout=2, tptDict=tpt)
+        assert rows[1:] == [["sdb", "OK", "5B/s"]]
+    assert _smartctl_disks(commands) == ["/dev/sdb", "/dev/sdb"]  # one each refresh, none for sda
+    assert reads == ["sda", "sdb"] * 2
+
+
+@pytest.mark.parametrize("usage, kept", [
+    (lambda mp, timeout=None: (1000, 350, 650), []),
+    (lambda mp, timeout=None: None, [["sda", "OK", "TIMEOUT"]]),
+], ids=["statvfs answers: idle, dropped", "statvfs hangs: stays shown"])
+def test_active_only_still_reads_smart_for_an_idle_mounted_disk(tmp_path, monkeypatch, usage, kept):
+    # a mount's idle test comes after its statvfs, which can hang, and a mount that failed stays shown under -A: its disk
+    # reads SMART first (sdb, not mounted, is idle and left out before the starts)
+    commands = _two_whole_disks(tmp_path, monkeypatch, mounts=_mount_table("/dev/sda", "/data"))
+    monkeypatch.setattr(statblk, "get_statvfs_use_size", usage)
+    monkeypatch.setattr(statblk, "get_read_write_rate_throughput_iter", lambda path: iter(lambda: (0, 0), None))
+    rows = statblk.get_drives_info(output="NAME,SMART,FSUSE%", active_only=True, timeout=2)
+    assert rows[1:] == kept
+    assert _smartctl_disks(commands) == ["/dev/sda"]
+
+
+def test_formated_only_is_applied_after_smart_is_read(tmp_path, monkeypatch):
+    # -F needs lsblk's answer, which is not in hand before the starts: waiting for it would hold every smartctl back, and
+    # a hung lsblk would hold them to the deadline. So a disk that -F leaves out still gets its smartctl (README).
+    commands = _two_whole_disks(tmp_path, monkeypatch)
+    lsblk = ['NAME="/dev/sda" SIZE="1000" FSTYPE="" UUID="" LABEL="" MODEL="" SERIAL=""',
+             'NAME="/dev/sdb" SIZE="1000" FSTYPE="ext4" UUID="" LABEL="" MODEL="" SERIAL=""']
+
+    def run_command(command, *a, **k):
+        commands.append(command)
+        return FakeCmdResult(lsblk if command.startswith("lsblk") else PASSED)
+    monkeypatch.setattr(statblk.multiCMD, "run_command", run_command)
+    rows = statblk.get_drives_info(output="NAME,SMART", formated_only=True, timeout=2)
+    assert rows[1:] == [["sdb", "OK"]]
+    assert sorted(_smartctl_disks(commands)) == ["/dev/sda", "/dev/sdb"]
+
+
+@pytest.mark.parametrize("call", [
+    pytest.param(lambda disks: statblk.start_smartctl(block_devices=disks, timeout=2), id="by keyword"),
+    pytest.param(lambda disks: statblk.start_smartctl(disks, 2), id="by position"),
+    pytest.param(lambda disks: statblk.start_smartctl(iter(disks), 2), id="an iterator"),
+])
+def test_start_smartctl_keeps_1_71s_parameters(tmp_path, monkeypatch, call):
+    # 1.71's start_smartctl(block_devices, timeout): its first parameter keeps its name and meaning (1.72 as first built
+    # renamed it, so a keyword call raised TypeError), and any iterable does, an iterator too (one the membership check
+    # used up left every disk after the first without a smartctl)
+    commands = _two_whole_disks(tmp_path, monkeypatch)
+    started = call(["/dev/sda", "/dev/sdb"])
+    assert sorted(started) == ["/dev/sda", "/dev/sdb"] and all(task is not None for task in started.values())
+    assert sorted(_smartctl_disks(commands)) == ["/dev/sda", "/dev/sdb"]
+
+
+def test_a_device_gone_after_its_smartctl_started_still_has_it_joined(tmp_path, monkeypatch):
+    # sdb's node goes (a USB disk pulled) once its smartctl has started: its row reads the disk decided before the starts,
+    # so the smartctl is waited for and its answer shown. Decided again at the row, no disk was found, nothing joined it,
+    # and at -t 0 it would have run on, watched by no row.
+    _two_whole_disks(tmp_path, monkeypatch)
+    nodes = {"/dev/sda", "/dev/sdb"}
+    monkeypatch.setattr(statblk, "is_block_device", lambda p: p in nodes)
+    ran = {}
+
+    def run_command(command, *a, **k):
+        task = ran[command.rsplit(" ", 1)[1]] = FakeCmdResult(PASSED)
+        nodes.discard("/dev/sdb")
+        return task
+    monkeypatch.setattr(statblk.multiCMD, "run_command", run_command)
+    rows = statblk.get_drives_info(output="NAME,SMART", timeout=0)
+    assert sorted(ran) == ["/dev/sda", "/dev/sdb"]
+    assert rows[1:] == [["sda", "OK"], ["sdb", "OK"]]
+    assert [len(task.join_timeouts) for task in ran.values()] == [1, 1]
+
+
 def test_hung_mount_shown_as_timeout(monkeypatch):
     mounts = _mount_table("/dev/sda1", "/mnt/nfs-gone")
     _patch_linux_basics(monkeypatch, mounts=mounts)
@@ -579,7 +710,9 @@ def test_autofs_mounts_ignored(tmp_path, monkeypatch):
     assert list(table) == ["/dev/sda1"]
 
 
-def test_unmounted_size_from_lsblk_skips_sysfs_read(monkeypatch):
+def test_unmounted_size_is_lsblks_and_sysfs_is_read_once_before_the_starts(monkeypatch):
+    # sysfs's size is read once a refresh, before any smartctl starts (a size of 0 hides the row, and its disk gets no
+    # smartctl: K1); the row shows lsblk's size when lsblk gave one
     _patch_linux_basics(monkeypatch, mounts=defaultdict(list))
     reads = []
     monkeypatch.setattr(statblk, "read_size", lambda p: reads.append(p) or 1)
@@ -588,7 +721,7 @@ def test_unmounted_size_from_lsblk_skips_sysfs_read(monkeypatch):
     ))
     rows = statblk.get_drives_info(output="NAME,SIZE", timeout=2)
     assert rows[1:] == [["sda1", "1000B"]]
-    assert reads == []
+    assert reads == ["/sys/class/block/sda1"]
 
 
 def test_invert_match_no_patterns_devname_only_header_only(monkeypatch):

@@ -7,8 +7,9 @@ argv[1], a JSON object: root (statblk's directory), work (an empty directory for
 open-file limit), timeout (statblk's -t), mounted_only (-M: no row is read, so no disk gets a smartctl), hang (the
 stand-ins never answer: "chatty" ones print a line every 0.1 s, which multiCMD's --timeout, the time without output,
 never stops; else they answer PASSED after `delay` seconds), release (once the refresh has returned and its deadline is
-RELEASE_AFTER seconds past, kill every stand-in that runs, which frees the descriptors, and give the starts that wait
-0.3 s), delay, after (seconds to watch after the refresh returned, and after the release). Prints one JSON object: the
+RELEASE_AFTER seconds past, kill every stand-in that runs, which frees the descriptors), delay, after (seconds to watch
+after the refresh returned, and after the release: the starts that wait begin in that time, unless the refresh stopped
+them at its deadline). Prints one JSON object: the
 refresh's rows (cells), the deadline it used (a time.time() value; None at -t 0), when it returned, each disk's smartctl
 (start_time, whether it was stopped, return code) as it returned (at_return) and `after` seconds later (after), the disks
 whose stand-in ran (each logs its disk and pid when it starts), the disks whose stand-in answered after the refresh
@@ -48,7 +49,7 @@ answered.write_text("")
 # read (and, for the answers, marked) through handles opened now: with the open-file limit this low the starts can take
 # every descriptor, and opening a file to look at what they did would fail
 log_in, answered_in, answered_out = open(str(log)), open(str(answered)), open(str(answered), "a")
-# how long past its deadline the release of case A waits to free the descriptors, in seconds: a start that the deadline's
+# how long past its deadline the release (the case with a deadline) waits to free the descriptors, in seconds: a start that the deadline's
 # stop did not stop begins only then, and the test (LATE, 4.0 s, in test_few_descriptors.py) tells that from one under way
 # at the deadline, which began 3.3 s after it at the latest, at 1/32 of a CPU (the reasons are there). 6.0 s is 2.0 s past LATE
 RELEASE_AFTER = 6.0
@@ -76,11 +77,11 @@ statblk.get_read_write_rate_throughput_iter = lambda p: iter(lambda: (0, 0), Non
 
 tasks = {}
 deadlines = []
-real_start_smartctl, real_stop_late_smartctl = statblk.start_smartctl, statblk.stop_late_smartctl
+real_start_smartctl_on, real_stop_late_smartctl = statblk.start_smartctl_on, statblk.stop_late_smartctl
 
 
-def start_smartctl(*a, **k):
-    result = real_start_smartctl(*a, **k)
+def start_smartctl_on(*a, **k):
+    result = real_start_smartctl_on(*a, **k)
     tasks.update({disk: task for disk, task in result.items() if task is not None})
     return result
 
@@ -90,7 +91,7 @@ def stop_late_smartctl(smart_infos, deadline_wall):
     return real_stop_late_smartctl(smart_infos, deadline_wall)
 
 
-statblk.start_smartctl, statblk.stop_late_smartctl = start_smartctl, stop_late_smartctl
+statblk.start_smartctl_on, statblk.stop_late_smartctl = start_smartctl_on, stop_late_smartctl
 
 
 def state():
@@ -131,14 +132,13 @@ try:
     if args["release"]:
         # The rows are read: what runs is killed, as if it ended at last, and its descriptors come free, once the
         # deadline is well past (a start that comes after it, as these would, is one the deadline's stop did not stop).
-        # A start that still waits then begins in the 0.3 s given, unless the refresh stopped it at its deadline.
+        # A start that still waits then begins within `after`, unless the refresh stopped it at its deadline.
         time.sleep(max(0.0, deadlines[-1] + RELEASE_AFTER - time.time()) if deadlines else 0.0)
         for disk, pid in started():
             try:
                 os.killpg(pid, signal.SIGKILL)
             except OSError:
                 pass
-        time.sleep(0.3)
     time.sleep(args["after"])
     result.update({
         "cells": {row[0]: row[1] for row in rows[1:]}, "deadline": deadlines[-1] if deadlines else None,

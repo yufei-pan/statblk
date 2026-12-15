@@ -12,11 +12,11 @@ import pytest
 import statblk
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-# At most 31 smartctl start at once with a limit of 40 (Python 3.11, measured; fewer where multiCMD starts commands
-# through its exec wrapper, Python before 3.11), so of 64 disks at least 33 wait. In the first case the stand-ins keep
-# printing, so multiCMD's --timeout (the time without output) never kills one, and no descriptor comes free until the
-# helper frees them (RELEASE_AFTER past the deadline, to see whether a start that waited begins then): the starts that
-# wait wait however late the run is.
+# With a limit of 40, 14 of the 64 smartctl start by the deadline on Python 3.11 and 11 to 13 on Python 3.9 (6 runs each, at
+# full speed, -t 3), so 50 to 53 wait: each running command keeps two pipe read ends (its stdout and stderr), and statblk and
+# the helper hold some descriptors of their own. In the first case the stand-ins keep printing, so multiCMD's --timeout (the
+# time without output) never kills one, and no descriptor comes free until the helper frees them (RELEASE_AFTER past the
+# deadline, to see whether a start that waited begins then): the starts that wait wait however late the run is.
 DISKS, NOFILE = 64, 40
 # SETTLE is how long after the refresh returned a start may still finish starting (one that was under way as it returned:
 # its process being created). Measured over 48 runs of each case at 1/8 of a CPU each (Python 3.9, 8 at once on one CPU;
@@ -55,14 +55,15 @@ def _refresh(tmp_path, **args):
 
 def _never_started(answer):
     """The disks whose smartctl never started, after the refresh returned and some seconds more: each was stopped as
-    the refresh returned, ran no stand-in and has no return code, and no smartctl started later than SETTLE after the
-    return (1.69 let them start, as descriptors came free, with -t 0)."""
+    the refresh returned, ran no stand-in and has no return code, and no smartctl started later than LATE after the
+    deadline (1.69 let them start, as descriptors came free: RELEASE_AFTER past it). A start under way at the deadline
+    may begin a little later, up to LATE; the helper's release comes RELEASE_AFTER past it."""
     after = answer["after"]
     never = {disk for disk, task in after.items() if task["start_time"] is None}
     assert never, "the open-file limit left no start waiting at the return: this run proves nothing"
-    assert not {disk for disk, task in after.items()
-                if task["start_time"] is not None and task["start_time"] > answer["returned"] + SETTLE}, \
-        "a start that waited began after the refresh returned"
+    late = {disk: round(task["start_time"] - answer["deadline"], 2) for disk, task in after.items()
+            if task["start_time"] is not None and task["start_time"] > answer["deadline"] + LATE}
+    assert not late, "a start began long after the deadline (seconds): its stop did not keep it from starting: %s" % late
     assert all(answer["at_return"][disk]["stopped"] and after[disk]["returncode"] is None for disk in never)
     assert not never.intersection(answer["ran_after"])
     return never
@@ -74,20 +75,19 @@ def test_a_start_waiting_for_a_descriptor_at_the_deadline_is_stopped_reads_unkno
     # for a descriptor are stopped there and read UNKNOWN, and when the hung ones end (the helper kills them once the
     # refresh has returned, freeing their descriptors, RELEASE_AFTER past the deadline) they do not start: the deadline's
     # stop is what keeps them from it, and nothing else stops them. One that started after the deadline is stopped too.
-    # (Measured over 48 runs at 1/8 of a CPU each, Python 3.9 and 3.11, with -t 1: 10 or more had started by the
-    # deadline, one is needed, and 50 or more never started. -t is also multiCMD's limit for a command that prints
-    # nothing: the chatty stand-ins print every 0.1 s, and a starved host that let a gap reach it would stop them and
-    # free their descriptors (not seen, only suspected as the cause of 1.71's fix round's "no start waiting"): 3 s is 30
-    # times their gap, where 1 s was 10 times.)
+    # (At -t 3, at full speed, 11 to 14 had started by the deadline and 50 to 53 never started, over 6 runs each on
+    # Python 3.9 and 3.11; over 48 runs at 1/8 of a CPU each with -t 1, 10 or more and 50 or more (b171sb). One started
+    # is all this needs. -t is also multiCMD's limit for a command that prints nothing: the chatty stand-ins print every
+    # 0.1 s, and a starved host that let a gap reach it would stop them and free their descriptors (not seen, only
+    # suspected as the cause of 1.71's fix round's "no start waiting"): 3 s is 30 times their gap, where 1 s was 10
+    # times. after=1.0: the starts that waited are watched for 1.0 s once the helper has freed the descriptors, five times
+    # the 0.19 s a start under way took to finish starting (SETTLE).)
     answer = _refresh(tmp_path, timeout=3, mounted_only=False, hang="chatty", release=True, after=1.0)
+    assert answer["deadline"] is not None, "the deadline's stop did not come, with smartctl still running at it"
     never = _never_started(answer)
     after, deadline, cells = answer["after"], answer["deadline"], answer["cells"]
-    assert deadline is not None, "the deadline's stop did not come, with smartctl still running at it"
     in_time = {disk for disk, task in after.items() if task["start_time"] is not None and task["start_time"] <= deadline}
     assert in_time
-    late = {disk: round(task["start_time"] - deadline, 2) for disk, task in after.items()
-            if task["start_time"] is not None and task["start_time"] > deadline + LATE}
-    assert not late, "a start began long after the deadline (seconds): its stop did not keep it from starting: %s" % late
     # the deadline's stop stops exactly the ones that had not started by it, and nothing stops the others
     assert {disk: task["stopped"] for disk, task in answer["at_return"].items()} == {
         disk: task["start_time"] is None or task["start_time"] > deadline for disk, task in after.items()}
@@ -101,7 +101,9 @@ def test_with_no_timeout_every_row_waits_for_its_smartctl_so_none_is_left_when_t
     # -t 0 has no deadline: each row waits for its disk's smartctl, which answers after 1 s; the ones that wait for a
     # descriptor start as others end, wave after wave. Every disk reads OK, and as the refresh returns none runs, none
     # waits to start and none answers later (1.70 and 1.71 stopped what was left at the end of a refresh; 1.72 starts
-    # smartctl only for the rows a refresh reads, so nothing is left).
+    # smartctl only on a disk that a row reads, and each such row waits for it, so nothing is left). delay=1.0: a stand-in that sleeps 1 s is still
+    # running when a refresh that did not wait returns (the helper reads the state within milliseconds of it), and 64
+    # disks at 11 to 14 at once take about 5 waves, 5 s, in all.
     answer = _refresh(tmp_path, timeout=0, mounted_only=False, delay=1.0, after=SETTLE)
     assert set(answer["cells"].values()) == {"OK"} and len(answer["cells"]) == DISKS
     assert len(answer["ran_after"]) == DISKS
@@ -114,6 +116,8 @@ def test_a_refresh_that_reads_no_row_starts_no_smartctl(tmp_path, timeout):
     # -M with nothing mounted reads no row, so no disk gets a smartctl: none starts, none waits to start for a descriptor,
     # and none starts later (SETTLE). 1.69 let the waiting ones start, wave after wave, as descriptors came free; 1.70
     # stopped those at the refresh's end and left the others running (for ever at -t 0); 1.71 stopped all of them at the
-    # end and waited for them.
+    # end and waited for them. delay=1.0 as above: a stand-in started for no row would be running when the helper looks
+    # (and has logged its start whatever it does next); timeout 5: any --timeout shows the deadline's path, and 5 s is
+    # past the stand-in's 1.0 s, so none would be stopped there before it answered.
     answer = _refresh(tmp_path, timeout=timeout, mounted_only=True, delay=1.0, after=SETTLE)
     assert answer["cells"] == {} and answer["at_return"] == {} and answer["ran_after"] == []
