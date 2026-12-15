@@ -714,7 +714,8 @@ def test_two_stuck_disks_do_not_add_up_the_rows_end_by_the_deadline_plus_one_tim
     # They are stuck (no signal reaches them: uninterruptible I/O), so the refresh's end stop then waits for them as long
     # as it may, STOP_SMARTCTL_WAIT, once for both (the join of the second gets what is left: none), not once each: the
     # refresh returns by the deadline plus one --timeout plus STOP_SMARTCTL_WAIT (1006.5), where a wait each would end it
-    # at 1008.9. The bound the code keeps is that sum, not the deadline plus one --timeout alone (README: the time bound).
+    # at 1008.9. The bound the code keeps is that sum, not the deadline plus one --timeout alone (the README's `-t` row
+    # says so).
     healthy = _linux(monkeypatch, tmp_path, "/dev/none")
     sda = FakeCmdResult(alive=True, start_time=1000.0, clock=clock, unkillable=True)
     sdb = FakeCmdResult(alive=True, start_time=1001.9, clock=clock, unkillable=True)

@@ -30,7 +30,8 @@ class FakeCmdResult:
     Once stopped (Task.stop) a join ends it at once, the clock not moved, as multiCMD's kill path ends a command that can
     be killed (milliseconds; the fake rounds them to none). unkillable: a command no signal reaches (uninterruptible I/O on
     a dying disk): a join after the stop waits its whole timeout on `clock` and it stays alive, as multiCMD's kill path
-    (2.01 s) and its readers' join (1 s) outlast the wait of the refresh's end (statblk.STOP_SMARTCTL_WAIT, 2.5 s)."""
+    (2.01 s at most) and then its readers' join (1 s more), together, outlast the wait of the refresh's end
+    (statblk.STOP_SMARTCTL_WAIT, 2.5 s): neither does alone."""
 
     def __init__(self, stdout=None, returncode=0, alive=False, start_time=None, clock=None, ends_at=None, unkillable=False):
         self.stdout = list(stdout or [])
@@ -66,8 +67,8 @@ class FakeCmdResult:
                 if self.clock is not None:
                     self.clock.now += timeout
                 return
-            # multiCMD ends a stopped command that can be killed within milliseconds (its kill path), and it ends it as a
-            # command that never started: the clock does not move
+            # multiCMD ends a stopped command that can be killed within milliseconds (its kill path; the fake rounds them
+            # to none, and one that never started ends the same way): the clock does not move
             self.alive = False
             return
         self.join_timeouts.append(timeout)

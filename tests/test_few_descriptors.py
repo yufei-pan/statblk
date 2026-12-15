@@ -37,10 +37,10 @@ WAIT_BOUND = 20
 # the deadline's stop did not stop begins no sooner than that: with the stop made a no-op, every start that waited began
 # that late or later (the case then fails; checked at full speed). With the stop in place none began after the deadline in
 # 72 runs at 1/8 of a CPU each (the latest began 1.0 s before it: the starts that can come as the refresh begins), nor in 24
-# runs at 1/16. At 1/32, with LATE 1.0 (RELEASE_AFTER 1.5, -t 1), 3 of 24 runs failed in the fix round (a start under way at
-# the deadline began 1.2 to 3.3 s after it, in two the starved refresh left no start waiting) and 2 of 16 here (1.10 s and
-# 1.21 s after it). 4.0 s is past the latest of those (3.3 s), and 2.0 s under RELEASE_AFTER. A load nothing here has met
-# (the worst on this host is about 1/7).
+# runs at 1/16. At 1/32 (Python 3.9), with LATE 1.0 (RELEASE_AFTER 1.5, -t 1), this file's first case failed in 3 of 24
+# runs in the first fix round (in one, three starts under way at the deadline began 1.2, 2.4 and 3.3 s after it; in two the
+# starved refresh left no start waiting) and in 4 of 24 in the second (starts 1.1 to 2.8 s after it). 4.0 s is past the
+# latest of those (3.3 s), and 2.0 s under RELEASE_AFTER. A load nothing here has met (the worst on this host is about 1/7).
 LATE = 4.0
 # where multiCMD's starts cannot wait (a glibc Python without _ctypes, its own limit since 1.81), a start past the limit
 # fails at once instead: nothing is left waiting for the refresh to stop
@@ -119,17 +119,17 @@ def test_with_no_timeout_a_start_still_waiting_when_the_refresh_returns_is_stopp
     assert answer["alive_settled"] == [] and answer["answered_after"] == []
 
 
-@pytest.mark.parametrize("timeout", [0, 5], ids=["no timeout", "a timeout longer than the watch interval"])
+@pytest.mark.parametrize("timeout", [0, 5], ids=["no timeout", "a timeout"])
 def test_a_smartctl_still_running_when_the_refresh_returns_is_stopped(tmp_path, timeout):
     # -M leaves every row unread, and every smartctl hangs: the ones that started were not stopped when the refresh
     # returned, so a watch refresh made after a pause shorter than --timeout (or at -t 0, whatever the pause) started
     # another beside each, one more a refresh (1.70, 1.69 the same). No open-file limit here: all of them start. 1.70
     # leaves them running for the 5 s of --timeout, and for ever at -t 0; the stop now waits for them, so none runs as
-    # the refresh returns (alive_at_return). The watch after it ends when they are gone: not a proof of its own at -t 5,
-    # where multiCMD's own 5 s timeout kills them inside the watch even when nothing stopped them.
+    # the refresh returns (alive_at_return). The helper's look after it ends when they are gone: not a proof of its own
+    # at -t 5, where multiCMD's own 5 s timeout kills them inside that look even when nothing stopped them.
     answer = _refresh(tmp_path, timeout=timeout, mounted_only=True, hang="silent", disks=16, nofile=None, until="gone",
                       settle=WAIT_BOUND)
-    assert answer["ran_after"], "no smartctl started before the refresh returned: this run proves nothing"
+    assert answer["ran_after"], "no smartctl started (at any time): this run proves nothing"
     assert answer["alive_at_return"] == []
     assert answer["alive_settled"] == []
 
@@ -137,8 +137,9 @@ def test_a_smartctl_still_running_when_the_refresh_returns_is_stopped(tmp_path, 
 # 30 s, not 3: multiCMD itself gives up on a stand-in that prints nothing --timeout after it started, and 2 s more for
 # its kill path (no signal reaches here), and its task then ends with the process still running: the end of the refresh
 # neither stops nor records that one (statblk's own age rule finds it; the helper has none). A refresh starved past that
-# point failed here with "no start skipped" (1 of 24 runs at 1/32 of a CPU, with 3 s; the same failure with a 7 s pause
-# put in before the end stop, at full speed).
+# point failed here at `earlier <= skipped_second`, a disk with a stand-in still running that the second refresh did not
+# skip (1 of 24 runs at 1/32 of a CPU, with 3 s; the same failure with a 7 s pause put in before the end stop, at full
+# speed).
 @pytest.mark.parametrize("timeout", [0, 30], ids=["no timeout", "a timeout"])
 def test_no_smartctl_starts_on_a_disk_whose_earlier_one_cannot_be_stopped(tmp_path, timeout):
     # The stand-ins hang and multiCMD's signals reach nothing, as for a smartctl in uninterruptible I/O on a dying
@@ -151,7 +152,7 @@ def test_no_smartctl_starts_on_a_disk_whose_earlier_one_cannot_be_stopped(tmp_pa
     answer = _refresh(tmp_path, timeout=timeout, mounted_only=True, hang="silent", disks=16, nofile=None,
                       unkillable=True, second=True, until="started", settle=WAIT_BOUND)
     earlier = set(answer["alive_before_second"])
-    assert earlier, "no smartctl started before the refresh returned: this run proves nothing"
+    assert earlier, "no stand-in was running before the second refresh: this run proves nothing"
     assert earlier <= set(answer["skipped_second"])
     assert max(answer["alive_end"].values()) == 1
     # none ended, so the end of the first refresh spent the whole wait for them, once for all 16 (not 16 times: below

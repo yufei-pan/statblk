@@ -508,10 +508,11 @@ def test_a_disk_whose_stopped_smartctl_still_runs_gets_no_new_one_and_reads_time
 
 @pytest.mark.parametrize("timeout", [0, 2], ids=["no timeout", "a timeout"])
 def test_a_scan_that_could_not_look_keeps_the_record_and_the_disk_reads_timeout(tmp_path, monkeypatch, timeout):
-    # The scan of a recorded disk finds nothing when it could not look (out of descriptors: EMFILE, ENFILE; any listing
-    # error), and that is not "no smartctl runs": a smartctl it could not see may still be there, and a second would start
-    # beside the stuck one (c72ddd3 dropped the record). The disk stays recorded and reads TIMEOUT, with no new start, at
-    # -t 0 and at a --timeout; once the scan can look and finds none, the disk leaves the record.
+    # The scan of a recorded disk finds nothing when it could not look (out of descriptors: EMFILE, ENFILE; ENOMEM, EIO:
+    # any error but those in statblk._PROC_NOTHING_TO_SEE), and that is not "no smartctl runs": a smartctl it could not see
+    # may still be there, and a second would start beside the stuck one (c72ddd3 dropped the record). The disk stays
+    # recorded and reads TIMEOUT, with no new start, at -t 0 and at a --timeout; once the scan can look and finds none,
+    # the disk leaves the record.
     commands, asked, running, refresh, blind = _recorded_disk_refreshes(tmp_path, monkeypatch, timeout)
     blind.append(True)
     for _ in range(2):
@@ -527,7 +528,8 @@ def test_a_scan_that_could_not_look_keeps_the_record_and_the_disk_reads_timeout(
 def test_find_stuck_disks_reads_the_scan_of_the_record_as_unable_only_when_it_says_so(monkeypatch):
     # sda is recorded. The scan finds nothing and says nothing: sda leaves the record. It finds nothing and says it could
     # not look: sda stays, and counts as stuck. A listing of the age rule (older than the timeout) is asked with no list
-    # to fill: its answer is used as it is, whatever it could not read.
+    # to fill: its answer is used as it is, whatever it could not read (a deferral to 1.72, docs/limitations.md; this
+    # fake reports nothing unreadable to that call, so no test here pins that).
     statblk._STOPPED_SMARTCTL.add("/dev/sda")
     unable = []
 

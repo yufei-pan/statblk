@@ -12,7 +12,7 @@ seconds), release (as the refresh ends, once its deadline is RELEASE_AFTER secon
 (-t 0), kill every stand-in that runs, which frees the descriptors, and give the starts that wait 0.3 s), delay, settle
 (up to this many seconds after the refresh returned, to watch which stand-ins still run) and until (what ends that watch
 early: "gone", no stand-in runs;
-"started", every disk's has started; null: the watch lasts the whole of settle), after (seconds more to wait),
+"started", a stand-in has started on every disk; null: the watch lasts the whole of settle), after (seconds more to wait),
 unkillable (multiCMD's signals reach nothing, as for a smartctl in uninterruptible I/O: what it stops runs on), second
 (a second refresh follows the first, after the watch; its start_smartctl is asked which disks it gave no smartctl).
 The refresh's end stops what runs, and first waits (up to FIRST_START_BOUND seconds) until one stand-in has started: a
