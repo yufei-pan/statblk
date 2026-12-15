@@ -1,15 +1,17 @@
 """Not a test: run by test_few_descriptors.py, in a process of its own because it lowers the open-file limit and runs
 stand-in smartctl commands. One (or two) real get_drives_info() refresh of many fake disks, each with a stand-in smartctl,
-through the real embedded multiCMD: with the limit low only some of the smartctl commands can start at once, and the rest
+through the real multiCMD that statblk imports (an installed one of 1.83 or later, else the embedded copy): with the limit
+low only some of the smartctl commands can start at once, and the rest
 wait for a free descriptor.
 
 argv[1], a JSON object: root (statblk's directory), work (an empty directory for the stand-ins), disks, nofile (the
 open-file limit; null: left as it is), timeout (statblk's -t), mounted_only (-M: no row is read, so no smartctl is
 joined), hang (the stand-ins never answer: "silent" ones run `sleep 30`, which multiCMD's --timeout, the time without
 output, stops; "chatty" ones print a line every 0.1 s, which it never stops; else they answer PASSED after `delay`
-seconds), release (as the refresh ends, once its deadline is RELEASE_AFTER seconds past, kill every stand-in that runs,
-which frees the descriptors, and give the starts that wait 0.3 s), delay, settle (up to this many seconds after the
-refresh returned, to watch which stand-ins still run) and until (what ends that watch early: "gone", no stand-in runs;
+seconds), release (as the refresh ends, once its deadline is RELEASE_AFTER seconds past, or at once where it has none
+(-t 0), kill every stand-in that runs, which frees the descriptors, and give the starts that wait 0.3 s), delay, settle
+(up to this many seconds after the refresh returned, to watch which stand-ins still run) and until (what ends that watch
+early: "gone", no stand-in runs;
 "started", every disk's has started; null: the watch lasts the whole of settle), after (seconds more to wait),
 unkillable (multiCMD's signals reach nothing, as for a smartctl in uninterruptible I/O: what it stops runs on), second
 (a second refresh follows the first, after the watch; its start_smartctl is asked which disks it gave no smartctl).
@@ -20,8 +22,8 @@ returned, each disk's smartctl (start_time, whether it was stopped, return code)
 seconds later (after), the disks whose stand-in ran (each logs its disk and pid when it starts), the disks whose
 stand-in answered after the refresh returned (answered_after: the helper marks the return in the answers' file, so
 an answer made before it, by a refresh that took longer than the stand-ins' delay, is not one), the disks with a stand-in
-running as it returned (alive_at_return), how long the first refresh's end stop took (stop_took, seconds), how long after the return a stand-in was last seen running (last_alive; null
-if none was) and the disks with one running when the watch ended (alive_settled). With `second`: the disks with one running before the second
+running as it returned (alive_at_return), how long the first refresh's end stop took (stop_took, seconds) and the disks
+with one running when the watch ended (alive_settled). With `second`: the disks with one running before the second
 refresh (alive_before_second), the disks it gave no smartctl (skipped_second), and how many stand-ins run per disk at the
 end (alive_end). Every stand-in is killed, with what it started, before the helper ends."""
 import json
@@ -57,14 +59,15 @@ answered.write_text("")
 # read (and, for the answers, marked) through handles opened now: with the open-file limit this low the starts can take
 # every descriptor, and opening a file to look at what they did would fail
 log_in, answered_in, answered_out = open(str(log)), open(str(answered)), open(str(answered), "a")
-# how long the end of a refresh waits for a first stand-in to start, before it stops them, in seconds: a start took at
-# most 0.19 s after the return at 1/8 of a CPU each (b171sb, 48 runs a case), so 20 s is 100 times that, and a run that
-# sees none by then fails, as it proves nothing
+# how long the end of a refresh waits for a first stand-in to start, before it stops them, in seconds (the wait ends as soon
+# as one has). It lasted 0.4 s at most in 48 runs at 1/8 of a CPU each (Python 3.9: 0.40 s, 3.11: 0.09 s; most 0, as one had
+# started by then), so 20 s is 50 times that. A run that sees none by then goes on, and the test that reads its answer
+# asserts that a stand-in ran (ran_after), as a run with none proves nothing
 FIRST_START_BOUND = 20
 # how long past its deadline the release of case A waits to free the descriptors, in seconds: a start that the deadline's
-# stop did not stop begins only then, 1.5 s past it, and the test (LATE in test_few_descriptors.py) tells that from one
-# under way at the deadline, which comes within a second of it at most
-RELEASE_AFTER = 1.5
+# stop did not stop begins only then, and the test (LATE, 4.0 s, in test_few_descriptors.py) tells that from one under way
+# at the deadline, which began 3.3 s after it at the latest, at 1/32 of a CPU (the reasons are there). 6.0 s is 2.0 s past LATE
+RELEASE_AFTER = 6.0
 smartctl = work / "bin" / "smartctl"
 # $4 is the disk (`smartctl -n standby -H DISK`); a hung one stays a shell with a `sleep` child, as a smartctl is a
 # process of its own (comm "smartctl"), which find_stuck_smartctl looks for
@@ -131,7 +134,7 @@ def stop_smartctl(smart_infos):
         # The rows are read: what runs is killed, as if it ended at last, and its descriptors come free, once the
         # deadline is well past (a start that comes after it, as these do, is one the deadline's stop did not stop). A
         # start that still waits then begins in the 0.3 s given, unless the refresh stopped it at its deadline (the
-        # refresh's own stop of everything left comes next).
+        # refresh's own stop of everything left comes next). With no deadline (-t 0) there is nothing to wait for: at once.
         if deadlines:
             time.sleep(max(0.0, deadlines[-1] + RELEASE_AFTER - time.time()))
         for disk, pid in started():
@@ -199,14 +202,10 @@ try:
     answered_out.flush()
     at_return = state()
     result["alive_at_return"] = alive_disks()
-    last_alive = None
     while True:  # up to `settle` seconds after the return, or until what the test waits for holds
-        if alive_disks():
-            last_alive = time.time() - returned
         if UNTIL() or time.time() - returned >= args["settle"]:
             break
         time.sleep(0.01)
-    result["last_alive"] = last_alive
     result["alive_settled"] = alive_disks()
     if args["second"]:
         result["alive_before_second"] = alive_disks()
