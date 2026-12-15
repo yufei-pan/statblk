@@ -290,6 +290,20 @@ def test_help_and_readme_say_timeout_zero_means_no_limit():
     assert "0: no limit" in timeout_row
 
 
+def test_help_and_readme_say_at_t_0_another_process_smartctl_over_60_s_reads_timeout():
+    # 1.72's counted-as-stuck age at -t 0 (STUCK_AGE_WITH_NO_TIMEOUT), where there is no --timeout to tell by: a healthy
+    # disk reads TIMEOUT (and --check exits 1) while another process's smartctl on it has run over that long
+    clause = "a disk reads TIMEOUT while another process's smartctl on it has run over %d s" % statblk.STUCK_AGE_WITH_NO_TIMEOUT
+    help_text = subprocess.run(
+        [sys.executable, str(ROOT / "statblk.py"), "--help"],
+        stdout=subprocess.PIPE, universal_newlines=True, check=True,
+    ).stdout
+    assert clause in " ".join(help_text.split())
+    timeout_row = next(line for line in (ROOT / "README.md").read_text(encoding="utf-8").splitlines()
+                       if line.startswith("| `-t`, `--timeout`"))
+    assert clause.replace("TIMEOUT", "`TIMEOUT`") in timeout_row
+
+
 def test_check_help_says_what_a_healthy_json_check_prints():
     # A healthy --check prints the header row with -j and [] with -J (test_check.py, test_check_json_when_healthy).
     help_text = " ".join(subprocess.run(

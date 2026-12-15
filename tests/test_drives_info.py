@@ -650,7 +650,7 @@ def test_start_smartctl_keeps_1_71s_parameters(tmp_path, monkeypatch, call):
     assert sorted(_smartctl_disks(commands)) == ["/dev/sda", "/dev/sdb"]
 
 
-def test_a_device_gone_after_its_smartctl_started_still_has_it_joined(tmp_path, monkeypatch):
+def test_a_device_whose_node_goes_as_the_starts_begin_still_has_its_smartctl_joined(tmp_path, monkeypatch):
     # sdb's node goes (a USB disk pulled) as the starts begin: the fake takes it away when sda's smartctl starts, before
     # sdb's own. Its row reads the disk decided before the starts, so the smartctl is waited for and its answer shown.
     # Decided again at the row, no disk was found, nothing joined it, and at -t 0 it would have run on, watched by no row.

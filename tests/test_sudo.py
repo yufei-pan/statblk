@@ -356,7 +356,10 @@ def test_a_stuck_smartctl_under_sudo_gets_no_new_one(monkeypatch, tmp_path, sign
             assert statblk.get_drives_info(output="NAME,SMART", mounted_only=True, timeout=3)[1:] == []
         assert not log.exists() and not sudo_log.exists()  # no smartctl, no sudo (not even `sudo -v`)
         rows.append(statblk.get_drives_info(output="NAME,SMART", timeout=3))
-        for _ in range(600):  # up to 30 s, polled
+        # up to 30 s, polled: a stand-in is about 3 s old, as old as --timeout, when the refresh that started it returns, so
+        # a poll or two is all a quiet run needs; 30 s, ten times --timeout, is for a host where it lags (16 of 16 runs
+        # at 1/16 of a CPU passed with it)
+        for _ in range(600):
             old = set(STUCK_DISKS) <= statblk.find_stuck_smartctl(3)
             if old:
                 break
@@ -398,7 +401,10 @@ def test_with_a_sudo_slower_than_the_refreshes_a_stuck_disk_has_two_smartctl_at_
     try:
         for _ in range(2):
             tables.append(statblk.get_drives_info(output="NAME,SMART", timeout=2))
-        for _ in range(600):  # up to 30 s, polled
+        # up to 30 s, polled: the age is there already when the second refresh returns (4 s in; the first stand-in began 1 s
+        # after its sudo call, so it is 3 s old), and 30 s, ten times its 3 s, is for a host where sudo takes long to start
+        # one (16 of 16 runs at 1/16 of a CPU passed with it)
+        for _ in range(600):
             old = set(STUCK_DISKS) <= statblk.find_stuck_smartctl(2)
             if old:
                 break

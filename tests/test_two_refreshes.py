@@ -22,15 +22,16 @@ CELLS = {disk[5:]: "OK" for disk in DISKS}
 @pytest.fixture
 def four_disks(monkeypatch, tmp_path):
     """Four fake disks, each with a stand-in smartctl that leaves a marker file as it starts (the disk's name, in the
-    directory the fixture returns), waits for as long as the file `hold` (beside that directory) exists, and answers
-    PASSED after `sleep 0.3`: B's scan removes the hold and its second scan follows at once, so 0.3 s keeps A's stand-ins
-    running for it, and is short against the tests' 30 s. The real find_stuck_smartctl stays: it is what these tests are
-    about."""
+    directory the fixture returns), waits for as long as the file `hold` (beside that directory) exists, but for 60 s at
+    most (1200 x 0.05 s, as long as the tests' own joins, so that a test that never releases it leaves no stand-in
+    running for ever), and then answers PASSED after `sleep 0.3`. The test removes the hold once B's real scan has
+    returned, so A's stand-ins are alive through that scan by construction, and the 0.3 s is only what they need to
+    answer after it: short against the tests' 30 s, and nothing the scan depends on. The real find_stuck_smartctl stays:
+    it is what these tests are about."""
     ready = tmp_path / "ready"
     ready.mkdir()
     smartctl = tmp_path / "smartctl"
-    # the wait is bounded (1200 x 0.05 s = 60 s, as long as the tests' own joins) so that a test that fails to release it
-    # leaves no stand-in running for ever
+    # the wait is bounded (see the docstring) so that a test that fails to release it leaves no stand-in running for ever
     smartctl.write_text("#!/bin/sh\n: > %s/${4##*/}\nn=0\nwhile [ -e %s ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done\n"
                         "sleep 0.3\necho \"SMART overall-health self-assessment test result: PASSED\"\n"
                         % (shlex.quote(str(ready)), shlex.quote(str(tmp_path / "hold"))))
@@ -57,9 +58,10 @@ def _cells(rows):
 @pytest.mark.parametrize("timeout", [None, 30], ids=["no timeout", "a timeout"])
 def test_a_call_while_another_reads_its_smartctl_reads_ok(four_disks, monkeypatch, timeout):
     # B starts once one of A's smartctl runs (polled, up to 30 s: a fixed pause could land before they started, and B
-    # would meet nothing), and A's stand-ins are held until B's scan of /proc has looked at them, so that B always meets
-    # them running: B's scan, asked for any smartctl older than 0 s, sees them (recorded), and its own, for one older than
-    # --timeout (60 s at -t 0), does not count them: they are children of this process, running, not stuck.
+    # would meet nothing), and A's stand-ins are held until both of B's scans of /proc have looked at them, so that B
+    # always meets them running, however late a scan runs: B's own scan, for one older than --timeout (60 s at -t 0), does
+    # not count them (they are children of this process, running, not stuck: the fault 1.71 as built had), and a scan
+    # for any smartctl older than 0 s, made first, sees them (recorded).
     ready = four_disks
     hold = ready.parent / "hold"
     hold.write_text("")
@@ -71,7 +73,9 @@ def test_a_call_while_another_reads_its_smartctl_reads_ok(four_disks, monkeypatc
             # without /proc nothing can be scanned: the stand-in answer (every disk) makes the assertion below true by
             # construction, so it is not made there
             met.append(real_find_stuck_smartctl(0) if os.path.isdir("/proc/self") else set(DISKS))
-            hold.unlink()
+            result = real_find_stuck_smartctl(older_than)
+            hold.unlink()  # after the scan that counts: A's stand-ins were running through it
+            return result
         return real_find_stuck_smartctl(older_than)
     monkeypatch.setattr(statblk, "find_stuck_smartctl", find_stuck_smartctl)
     answers = {}
@@ -83,7 +87,7 @@ def test_a_call_while_another_reads_its_smartctl_reads_ok(four_disks, monkeypatc
 
     def release():
         try:
-            hold.unlink()  # B's scan did, unless B never got that far
+            hold.unlink()  # B's wrapper did, after its scans, unless B never got that far
         except FileNotFoundError:
             pass
     try:
@@ -94,7 +98,7 @@ def test_a_call_while_another_reads_its_smartctl_reads_ok(four_disks, monkeypatc
             time.sleep(0.05)
         assert any(ready.iterdir()), "none of A's smartctl started within 30 s: this run proves nothing"
         b.start()
-        for _ in range(1200):  # up to 60 s: B's scan removes the hold, or B has ended without reaching it
+        for _ in range(1200):  # up to 60 s: B's scans are done and the hold is removed, or B has ended without reaching it
             if not hold.exists() or not b.is_alive():
                 break
             time.sleep(0.05)

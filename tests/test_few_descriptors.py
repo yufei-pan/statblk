@@ -47,8 +47,8 @@ DEFAULTS = dict(disks=DISKS, nofile=NOFILE, hang=False, release=False, delay=0, 
 def _refresh(tmp_path, **args):
     """The helper's answer for one refresh: args are the helper's (see its docstring), the rest is set here."""
     args = dict(DEFAULTS, root=os.path.dirname(HERE), work=str(tmp_path), **args)
-    # the run takes up to 14 s (the deadline case: its 3 s, RELEASE_AFTER and 1.0 s after it); 120 s is for a host busy with
-    # other test runs
+    # the run takes 11.5 s and a little more for the start-up (the deadline case: its 3 s, RELEASE_AFTER 7.5 and 1.0 s
+    # after it); 120 s, ten times that, is for a host busy with other test runs
     done = subprocess.run([sys.executable, os.path.join(HERE, "refresh_few_descriptors.py"), json.dumps(args)],
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=120)
     assert done.returncode == 0, done.stderr
@@ -91,10 +91,12 @@ def test_a_start_waiting_for_a_descriptor_at_the_deadline_is_stopped_reads_unkno
     after, deadline, cells = answer["after"], answer["deadline"], answer["cells"]
     in_time = {disk for disk, task in after.items() if task["start_time"] is not None and task["start_time"] <= deadline}
     assert in_time
-    # the release killed every stand-in that started by the deadline (a kill that fails is not counted): else no
-    # descriptor came free, no start that waits could begin, and "they do not start" would hold whatever the stop does
-    assert answer["released"] >= len(in_time), "the release killed %d of at least %d stand-ins: this run proves nothing" % (
-        answer["released"], len(in_time))
+    # the release killed every stand-in that started by the deadline (each by name: a count could be made up by a late
+    # start that was killed, and a kill that fails is not listed): else no descriptor came free, no start that waits
+    # could begin, and "they do not start" would hold whatever the stop does
+    missed = in_time - set(answer["released"])
+    assert not missed, "the release did not kill %d of the %d stand-ins that started by the deadline: this run proves " \
+        "nothing: %s" % (len(missed), len(in_time), sorted(missed))
     # the deadline's stop stops exactly the ones that had not started by it, and nothing stops the others
     assert {disk: task["stopped"] for disk, task in answer["at_return"].items()} == {
         disk: task["start_time"] is None or task["start_time"] > deadline for disk, task in after.items()}

@@ -10,9 +10,10 @@ never stops; else they answer PASSED after `delay` seconds), release (once the r
 RELEASE_AFTER seconds past, or at once where there is no deadline (-t 0), kill every stand-in that runs, which frees the
 descriptors), delay, after (seconds to watch after the refresh returned, and after the release: the starts that wait
 begin in that time, unless the refresh stopped them at its deadline). Prints one JSON object: the
-refresh's rows (cells), the deadline it used (a time.time() value; None at -t 0), when it returned, how many stand-ins the
-release killed (released: a kill that failed frees no descriptor, so no start that waits could begin and the run would
-prove nothing), each disk's smartctl
+refresh's rows (cells), the deadline it used (a time.time() value; None at -t 0), when it returned, the disks whose
+stand-in the release killed (released: a kill that failed frees no descriptor, so no start that waits could begin and the
+run would prove nothing, and the test asks for each stand-in that started by the deadline, not for a count, which a
+killed late start could make up), each disk's smartctl
 (start_time, whether it was stopped, return code) as it returned (at_return) and `after` seconds later (after), the disks
 whose stand-in ran (each logs its disk and pid when it starts), the disks whose stand-in answered after the refresh
 returned (answered_after: the helper marks the return in the answers' file, so an answer made before it is not one), and
@@ -53,9 +54,11 @@ answered.write_text("")
 log_in, answered_in, answered_out = open(str(log)), open(str(answered)), open(str(answered), "a")
 # how long past its deadline the release (the case with a deadline) waits to free the descriptors, in seconds: a start that
 # the deadline's stop did not stop begins only then, and the test (LATE, 5.0 s, in test_few_descriptors.py) tells that from
-# one under way at the deadline, which began 3.3 s after it at the latest, at 1/32 of a CPU (the reasons are there). 7.5 s
-# is 2.5 s past LATE: a start the stop did not stop begins at the release or later, so it need only be past LATE, and a
-# host's lag only moves the release later
+# one under way at the deadline, which began 3.3 s after it at the latest, at 1/32 of a CPU (the reasons are there). It
+# need only be past LATE: a start the stop did not stop begins at the release or later, and a host's lag only moves the
+# release later, so any margin above 0 would tell the two apart. 7.5 s is 2.5 s past LATE, a margin that reads at a glance
+# in the failure message (with the stop made a no-op the starts came 7.52 s past the deadline, against LATE 5.0) and costs
+# 2.5 s of each run of the deadline case, which takes at least 11.5 s (its 3 s, this, and the 1.0 s watched after the release)
 RELEASE_AFTER = 7.5
 smartctl = work / "bin" / "smartctl"
 # $4 is the disk (`smartctl -n standby -H DISK`)
@@ -133,7 +136,7 @@ try:
     answered_out.flush()
     at_return = state()
     alive_at_return = sorted({disk for disk, pid in started() if alive(pid)})
-    released = 0
+    released = []
     if args["release"]:
         # The rows are read: what runs is killed, as if it ended at last, and its descriptors come free, once the
         # deadline is well past (a start that comes after it, as these would, is one the deadline's stop did not stop).
@@ -142,13 +145,13 @@ try:
         for disk, pid in started():
             try:
                 os.killpg(pid, signal.SIGKILL)
-                released += 1
+                released.append(disk)
             except OSError:
                 pass
     time.sleep(args["after"])
     result.update({
         "cells": {row[0]: row[1] for row in rows[1:]}, "deadline": deadlines[-1] if deadlines else None,
-        "returned": returned, "released": released, "at_return": at_return, "after": state(),
+        "returned": returned, "released": sorted(released), "at_return": at_return, "after": state(),
         "ran_after": sorted(disk for disk, pid in started()),
         "answered_after": answered_after_the_return(), "alive_at_return": alive_at_return})
 finally:
