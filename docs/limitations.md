@@ -54,19 +54,32 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Approved: chief's decision, 2026-11-30 (C325), not the user's words: one entry citing multiCMD's C311 and C312, with
   `-w` and lsblk without libudev folded in.
 
-### A stuck smartctl of an earlier run is not found at `--timeout 0`
+### A stuck smartctl of an earlier run is not found at `--timeout 0`, or where `/proc` cannot be read in full
 - Kind: deferred (1.72)
-- What the operator sees: `statblk -t 0` checks only the disks where an earlier refresh of the same process stopped a
-  smartctl (1.71), and on such a disk any smartctl counts, whoever started it. One that an earlier run (cron, another
-  statblk) or another tool left stuck in uninterruptible I/O on any other disk is not found, so each run starts one more
-  beside it: on a disk this run does not read (`-M`, a `-D` pattern) nobody waits for it, and on a shown disk the row waits
-  for the new one with no limit (`-t 0` is no limit; 1.70 the same). With a `--timeout`, a smartctl older than it is found,
-  whoever started it. The README says so.
+- What the operator sees: two cases of a smartctl that an earlier run (cron, another statblk) or another tool left stuck
+  in uninterruptible I/O on a disk this process did not stop a smartctl on. At `statblk -t 0`, which checks only the disks
+  where an earlier refresh of the same process stopped one (1.71; on such a disk any smartctl counts, whoever started it),
+  it is not found, so each run starts one more beside it: no row waits for it on a disk this run does not read (`-M`, a
+  `-D` pattern; the refresh's end stop waits up to 2.5 s for it), and on a shown disk the row waits for the new one with no
+  limit (`-t 0` is no limit; 1.70 the same). With a `--timeout`, a smartctl older than it is found, whoever started it,
+  but not when the scan of `/proc` cannot look (the process is out of descriptors, as when a refresh holds the few it has
+  for starts): it is missed and a second one starts beside it, as since 1.58 (not worse than 1.70). The README says so.
 - Why: at no limit there is no age to tell a stuck smartctl by, and asking for every smartctl would read another tool's
   passing one as stuck (what 1.71 as built did to two calls at once). Found by 1.71's fix round, as the part of the old `-t 0`
   gap that a record of this process's own stops cannot reach; the same since 1.58, which turned the check off at `-t 0`.
-- Plan (1.72): at `--timeout 0` also ask for a smartctl of another process older than the default `--timeout` (2 s), so a stuck
-  one of an earlier run is found as at any `--timeout`; first measure how long a healthy `smartctl -n standby -H` takes on a
-  busy disk, to see whether 2 s misreads one. If it does, ask the user whether to leave it a known limitation.
+  The age scan drops what it could not look at, where the record's scan keeps the record whole and counts every recorded
+  disk as stuck. It is the same part (the record of stopped disks, `_STOPPED_SMARTCTL`, and the scans beside it) that
+  every behaviour finding of three reviews of 1.71 landed in, so 1.71 releases it as built (better than 1.70 wherever
+  measured) and changes it only after the design check below.
+- Plan (1.72): first a design check of that part, before the build, by an agent with no context from 1.71's work (the
+  step back, RULES): is the record needed at all, and can the design lose its state? The re-review's lead: every smartctl
+  the end stop could not end is already as old as the stop's wait (2.5 s; about 1 s for sudo's orphan) at the next start, so
+  an age of min(`--timeout`, that wait) may do the record's job with no state, at the price of another process's healthy
+  older smartctl read as `TIMEOUT`. Then the fix: at `--timeout 0` also ask for a smartctl of another process older than the
+  default `--timeout` (2 s), so a stuck one of an earlier run is found as at any `--timeout`, and a scan that could not
+  look is handled as the design check says (as the record's does: every disk stuck, or `UNKNOWN`). First measure how long
+  a healthy `smartctl -n standby -H` takes on a busy disk, to see whether 2 s misreads one. If it does, ask the user
+  whether to leave it a known limitation.
 - Revisit when: 1.72, started right after 1.71 is released.
-- Noted: 2026-12-14, 1.71's fix round (f171sb); a deferral, not asked.
+- Noted: 2026-12-14, 1.71's fix round (f171sb); widened 2026-12-15 by 1.71's second re-review (the age scan's case, and
+  the design check); a deferral, not asked.

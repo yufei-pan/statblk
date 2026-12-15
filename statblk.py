@@ -1127,8 +1127,9 @@ def filter_rows(rows, filter_patterns, invert_match):
 # Each smartctl is waited for by its own --timeout, from when it started (Task.start_time), not by the refresh's one
 # deadline alone: a start waits for a free file descriptor since multiCMD 1.81 (many disks, a low `ulimit -n`), so one
 # can start late and be healthy. The deadline stays so that stuck ones do not add up (one in D-state cannot be killed,
-# so waiting its --timeout for each would): the longest a refresh waits is the deadline plus one --timeout, and only
-# where starts came late. A smartctl that had not started by the deadline is stopped and reads UNKNOWN.
+# so waiting its --timeout for each would): the longest the rows wait is the deadline plus one --timeout, and only
+# where starts came late; the refresh's end stop then waits up to STOP_SMARTCTL_WAIT more, once for all of them. A
+# smartctl that had not started by the deadline is stopped and reads UNKNOWN.
 def smartctl_cell(task, timeout, deadline_wall):
 	"""SMART value of a disk, once its smartctl was joined until the refresh's deadline. One still running that started
 	by deadline_wall (a time.time() value) is waited for until start_time + timeout, as long as multiCMD lets it run;
@@ -1169,10 +1170,11 @@ _STOPPED_LOCK = _thread.allocate_lock()
 # each case). One that cannot (uninterruptible I/O) does not end: multiCMD's kill path (_kill_commands, 1.83) signals at
 # once, SIGTERM 0.01 s later, waits up to 1 s for the exit, then SIGKILL and up to 1 s more, 2.01 s at most whatever their
 # number (each is stopped on a thread of its own), and the task's thread then joins its output readers for up to 1 s
-# (_execute). It lives about 3.0 s after the stop, so this wait is spent in full on it. 2.5 s is the kill path and 0.5 s
-# for a loaded host: past the kill path, so multiCMD's exit hook does not run it again. What a run pays for one: a
+# (_execute). It lives about 3.0 s after the stop, so this wait is spent in full on it. 2.5 s is past the kill path
+# (2.01 s) by 0.5 s for a loaded host, so multiCMD's exit hook does not run it again. What a run pays for one: a
 # one-shot run (--check, -t 2) 0.5 s, as 1.70's exit hook waited out the kill path anyway (measured: 4.63 s against
-# 4.15 s); a -w refresh or a library call 2.5 s, once, as the next start finds the disk recorded and starts none.
+# 4.15 s); a -w refresh or a library call 2.5 s, once where the scan can see the smartctl, as the next start then finds the
+# disk recorded and starts none (where it cannot see it, under hidepid for one, every refresh pays it).
 STOP_SMARTCTL_WAIT = 2.5
 
 def stop_smartctl(smart_infos):
