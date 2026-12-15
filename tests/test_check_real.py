@@ -44,7 +44,7 @@ def _run_tables(monkeypatch, capsys, argv, run_command, usage=(1000, 350, 650)):
     monkeypatch.setattr(statblk.multiCMD, "set_sudo", lambda x: None)
     monkeypatch.setattr(statblk.multiCMD, "pretty_format_table", lambda rows, **k: tables.append(rows) or "T")
     monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
-    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than: set())
+    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than, unreadable=None: set())
     if isinstance(usage, Exception):
         def failing(path):
             raise usage
@@ -583,7 +583,7 @@ def test_get_drives_info_linux_smartctl_at_the_deadline(monkeypatch, tmp_path, c
     run, statvfs, sdb = _at_the_deadline(monkeypatch, tmp_path, clock, task, lag)
     monkeypatch.setattr(statblk.multiCMD, "run_command", run)
     monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
-    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than: set())
+    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than, unreadable=None: set())
     monkeypatch.setattr(statblk, "get_statvfs_use_size", statvfs)
     rows = statblk.get_drives_info(output="NAME,SMART", timeout=2)
     assert {name: value for name, value in rows[1:]} == {"sda": "OK", "sda1": "OK", "sdb": cell, "sdb1": cell}
@@ -596,7 +596,7 @@ def test_get_drives_info_waits_for_a_smartctl_that_started_in_time_until_its_own
     run, statvfs, sdb = _at_the_deadline(monkeypatch, tmp_path, clock, dict(alive=True, start_time=1001.9), 0)
     monkeypatch.setattr(statblk.multiCMD, "run_command", run)
     monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
-    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than: set())
+    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than, unreadable=None: set())
     monkeypatch.setattr(statblk, "get_statvfs_use_size", statvfs)
     statblk.get_drives_info(output="NAME,SMART", timeout=2)
     assert sdb.join_timeouts == [2.0, pytest.approx(1.9)] and clock.now == pytest.approx(1003.9)
@@ -616,7 +616,7 @@ def test_smartctl_not_started_by_the_deadline_is_stopped_for_every_disk_at_the_d
         return healthy(command, *a, **k)
     monkeypatch.setattr(statblk.multiCMD, "run_command", run_command)
     monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
-    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than: set())
+    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than, unreadable=None: set())
     monkeypatch.setattr(statblk, "get_statvfs_use_size", lambda mp, *a, **k: (1000, 350, 650))
     rows = statblk.get_drives_info(output="NAME,SMART", timeout=2)
     assert {name: value for name, value in rows[1:]} == {"sda": "TIMEOUT", "sda1": "TIMEOUT", "sdb": "UNKNOWN",
@@ -660,7 +660,7 @@ def test_the_refresh_stops_the_smartctl_of_a_disk_whose_row_is_not_read_if_it_st
         return healthy(command, *a, **k)
     monkeypatch.setattr(statblk.multiCMD, "run_command", run_command)
     monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
-    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than: set())
+    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than, unreadable=None: set())
     monkeypatch.setattr(statblk, "get_statvfs_use_size", lambda mp, *a, **k: (1000, 350, 650))
     rows = statblk.get_drives_info(output="NAME,SMART", timeout=timeout, **filters)
     assert [row[0] for row in rows[1:]] == names
@@ -693,7 +693,7 @@ def test_the_deadline_runs_on_the_monotonic_clock_and_a_start_is_compared_on_the
         return 1000, 350, 650
     monkeypatch.setattr(statblk.multiCMD, "run_command", run_command)
     monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
-    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than: set())
+    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than, unreadable=None: set())
     monkeypatch.setattr(statblk, "get_statvfs_use_size", statvfs)
     assert clock.time() == 1000.0 and clock.monotonic() == 400.0
     rows = statblk.get_drives_info(output="NAME,SMART", timeout=2)
@@ -721,7 +721,7 @@ def test_two_stuck_disks_do_not_add_up_the_refresh_ends_by_the_deadline_plus_one
         return healthy(command, *a, **k)
     monkeypatch.setattr(statblk.multiCMD, "run_command", run_command)
     monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
-    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than: set())
+    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than, unreadable=None: set())
     monkeypatch.setattr(statblk, "get_statvfs_use_size", lambda mp, *a, **k: (1000, 350, 650))
     rows = statblk.get_drives_info(output="NAME,SMART", timeout=2)
     assert {name: value for name, value in rows[1:]} == {"sda": "TIMEOUT", "sda1": "TIMEOUT", "sdb": "TIMEOUT",

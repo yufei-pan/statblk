@@ -84,7 +84,8 @@ statblk.SMARTCTL_PATH = str(smartctl)
 real_find_stuck_smartctl = statblk.find_stuck_smartctl
 # the check for a smartctl older than --timeout looks at every smartctl of the host, whatever its disk: not for a test.
 # The one for a disk where an earlier refresh stopped a smartctl (age 0) is: it is what this helper tests
-statblk.find_stuck_smartctl = lambda older_than: real_find_stuck_smartctl(0) if older_than == 0 else set()
+statblk.find_stuck_smartctl = lambda older_than, unreadable=None: (
+    real_find_stuck_smartctl(0, unreadable=unreadable) if older_than == 0 else set())
 if args["unkillable"]:
     statblk.multiCMD._send = lambda proc, pgid, sig: None
 statblk.get_blocks = lambda: ["/dev/" + name for name in names]

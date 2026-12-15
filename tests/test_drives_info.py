@@ -1,5 +1,6 @@
 import errno
 import os
+import threading
 from collections import defaultdict
 from types import SimpleNamespace
 
@@ -40,7 +41,7 @@ def _patch_linux_basics(monkeypatch, devices=None, mounts=None):
     monkeypatch.setattr(statblk, "get_read_write_rate_throughput_iter", fake_tpt)
     # Keep unit tests off the host's real sysfs / smartctl.
     monkeypatch.setattr(statblk, "SMARTCTL_PATH", None)
-    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than: set())
+    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than, unreadable=None: set())
     monkeypatch.setattr(statblk, "read_model_and_serial", lambda p: ("", ""))
     monkeypatch.setattr(statblk, "read_discard_support", lambda p: "N/A")
     monkeypatch.setattr(statblk, "read_size", lambda p: 1000)
@@ -442,7 +443,7 @@ def test_disk_with_stuck_smartctl_gets_no_new_one(tmp_path, monkeypatch):
     redirect_sys_class_block(tmp_path, monkeypatch)
     monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
     asked = []
-    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than: asked.append(older_than) or {"/dev/sda"})
+    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than, unreadable=None: asked.append(older_than) or {"/dev/sda"})
     smart = FakeCmdResult(["SMART overall-health self-assessment test result: PASSED"])
     commands = _patch_multicmd(monkeypatch, smart)
     rows = statblk.get_drives_info(output="NAME,SMART", timeout=2)
@@ -455,15 +456,21 @@ def test_disk_with_stuck_smartctl_gets_no_new_one(tmp_path, monkeypatch):
 def _recorded_disk_refreshes(tmp_path, monkeypatch, timeout):
     """sda's hung smartctl (a fake that is still running) stopped at the end of a refresh that reads no row (-M), which
     records the disk. Returns (the commands run, what find_stuck_smartctl was asked and answers: a list of ages and the set
-    it returns, a function that makes a refresh: its rows)."""
+    it returns, a function that makes a refresh: its rows, and a list that makes the scan of the record (age 0) a scan
+    that could not look when it holds anything: it then says so, as find_stuck_smartctl does, and finds nothing)."""
     make_sysfs_block(tmp_path, "sda", size_sectors=1)
     _patch_linux_basics(monkeypatch, mounts=defaultdict(list))
     redirect_sys_class_block(tmp_path, monkeypatch)
     monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
-    asked, running = [], set()
-    # the age rule (older than the timeout) finds nothing here: only a record can make the disk stuck
-    monkeypatch.setattr(statblk, "find_stuck_smartctl",
-                        lambda older_than: asked.append(older_than) or (set(running) if older_than == 0 else set()))
+    asked, running, blind = [], set(), []
+
+    def find_stuck_smartctl(older_than, unreadable=None):
+        asked.append(older_than)
+        if older_than == 0 and blind and unreadable is not None:
+            unreadable.append(OSError(errno.EMFILE, os.strerror(errno.EMFILE)))
+            return set()
+        return set(running) if older_than == 0 else set()  # the age rule finds nothing here: only a record makes a disk stuck
+    monkeypatch.setattr(statblk, "find_stuck_smartctl", find_stuck_smartctl)
     hung = FakeCmdResult([], None, alive=True, start_time=900.0)
     answers = [hung, FakeCmdResult(["SMART overall-health self-assessment test result: PASSED"])]
     commands = []
@@ -477,7 +484,7 @@ def _recorded_disk_refreshes(tmp_path, monkeypatch, timeout):
         return statblk.get_drives_info(output="NAME,SMART", timeout=timeout, **filters)
     assert refresh(mounted_only=True)[1:] == []
     assert hung.stop  # no row read it: the end of the refresh stopped it
-    return commands, asked, running, refresh
+    return commands, asked, running, refresh, blind
 
 
 @pytest.mark.parametrize("timeout", [0, 2], ids=["no timeout", "a timeout"])
@@ -486,7 +493,7 @@ def test_a_disk_whose_stopped_smartctl_still_runs_gets_no_new_one_and_reads_time
     # whose find_stuck_smartctl still finds it: a smartctl in uninterruptible I/O, or sudo's child) is found at the next
     # start, of any age (asked with 0), also at -t 0, where 1.70 started another beside it every refresh: the disk gets
     # no new one and reads TIMEOUT. Once none runs, the disk leaves the record and its smartctl starts as normal.
-    commands, asked, running, refresh = _recorded_disk_refreshes(tmp_path, monkeypatch, timeout)
+    commands, asked, running, refresh, blind = _recorded_disk_refreshes(tmp_path, monkeypatch, timeout)
     assert statblk._STOPPED_SMARTCTL == {os.path.realpath("/dev/sda")}
     running.add("/dev/sda")  # it is still there
     del asked[:]
@@ -500,19 +507,87 @@ def test_a_disk_whose_stopped_smartctl_still_runs_gets_no_new_one_and_reads_time
 
 
 @pytest.mark.parametrize("timeout", [0, 2], ids=["no timeout", "a timeout"])
+def test_a_scan_that_could_not_look_keeps_the_record_and_the_disk_reads_timeout(tmp_path, monkeypatch, timeout):
+    # The scan of a recorded disk finds nothing when it could not look (out of descriptors: EMFILE, ENFILE; any listing
+    # error), and that is not "no smartctl runs": a smartctl it could not see may still be there, and a second would start
+    # beside the stuck one (c72ddd3 dropped the record). The disk stays recorded and reads TIMEOUT, with no new start, at
+    # -t 0 and at a --timeout; once the scan can look and finds none, the disk leaves the record.
+    commands, asked, running, refresh, blind = _recorded_disk_refreshes(tmp_path, monkeypatch, timeout)
+    blind.append(True)
+    for _ in range(2):
+        assert refresh()[1:] == [["sda1", "TIMEOUT"]]
+        assert len([c for c in commands if "smartctl" in c]) == 1  # no new one
+        assert statblk._STOPPED_SMARTCTL == {os.path.realpath("/dev/sda")}
+    del blind[:]
+    assert refresh()[1:] == [["sda1", "OK"]]
+    assert len([c for c in commands if "smartctl" in c]) == 2
+    assert statblk._STOPPED_SMARTCTL == set()
+
+
+def test_find_stuck_disks_reads_the_scan_of_the_record_as_unable_only_when_it_says_so(monkeypatch):
+    # sda is recorded. The scan finds nothing and says nothing: sda leaves the record. It finds nothing and says it could
+    # not look: sda stays, and counts as stuck. A listing of the age rule (older than the timeout) is asked with no list
+    # to fill: its answer is used as it is, whatever it could not read.
+    statblk._STOPPED_SMARTCTL.add("/dev/sda")
+    unable = []
+
+    def find_stuck_smartctl(older_than, unreadable=None):
+        if older_than == 0 and unable and unreadable is not None:
+            unreadable.append(OSError(errno.ENFILE, os.strerror(errno.ENFILE)))
+        return {"/dev/sdb"} if older_than else set()
+    monkeypatch.setattr(statblk, "find_stuck_smartctl", find_stuck_smartctl)
+    unable.append(True)
+    assert statblk.find_stuck_disks(2) == {"/dev/sda", "/dev/sdb"}
+    assert statblk._STOPPED_SMARTCTL == {"/dev/sda"}
+    del unable[:]
+    assert statblk.find_stuck_disks(2) == {"/dev/sdb"}
+    assert statblk._STOPPED_SMARTCTL == set()
+
+
+def test_a_stop_recorded_while_find_stuck_disks_scans_is_not_dropped(monkeypatch):
+    # Two calls at once in one process (library use). Call X's find_stuck_disks snapshots the record (sda), and its scan
+    # finds no smartctl on sda. While it scans, call Y's end-of-refresh stop (stop_smartctl) stops a smartctl on sda
+    # that was started since, and records the disk again. X's removal must not drop what Y recorded after X's snapshot:
+    # c72ddd3 did, and the next start at -t 0 then began a second smartctl beside the one that cannot be killed.
+    sda = os.path.realpath("/dev/sda")
+    statblk._STOPPED_SMARTCTL.add(sda)
+    scanning, go_on = threading.Event(), threading.Event()
+
+    def find_stuck_smartctl(older_than, unreadable=None):
+        scanning.set()
+        assert go_on.wait(30)
+        return set()
+    monkeypatch.setattr(statblk, "find_stuck_smartctl", find_stuck_smartctl)
+    found = []
+    x = threading.Thread(target=lambda: found.append(statblk.find_stuck_disks(0)))
+    x.start()
+    try:
+        assert scanning.wait(30)
+        statblk.stop_smartctl({"/dev/sda": FakeCmdResult(alive=True, start_time=1000.0)})  # call Y, on this thread
+    finally:
+        go_on.set()
+        x.join(30)
+    assert not x.is_alive() and found == [set()]  # no smartctl was seen on sda: no TIMEOUT now
+    assert statblk._STOPPED_SMARTCTL == {sda}  # but Y's record stays for the next start to look at
+    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than, unreadable=None: set())
+    assert statblk.find_stuck_disks(0) == set() and statblk._STOPPED_SMARTCTL == set()  # which finds none, and drops it
+
+
+@pytest.mark.parametrize("timeout", [0, 2], ids=["no timeout", "a timeout"])
 def test_a_disk_nothing_was_stopped_on_is_not_scanned_for_and_a_smartctl_of_another_tool_beside_it_is_not_stuck(
         tmp_path, monkeypatch, timeout):
     # 1.71 at -t 0 counted every smartctl that was a child of this process: two calls at once (threads) read each other's
-    # as stuck, TIMEOUT on every disk. Only a disk where an earlier refresh stopped one is asked about (asked with 0),
-    # and none was: at -t 0 nothing is scanned for, with a --timeout only the age rule is, and a smartctl running on
-    # sda (another tool's, another call's, younger than the timeout) leaves it alone.
+    # as stuck, TIMEOUT on every disk. The record is scanned for (one scan of every process, asked with 0) only while a
+    # disk is recorded, and none is: at -t 0 nothing is scanned for, with a --timeout only the age rule is, and a smartctl
+    # running on sda (another tool's, another call's, younger than the timeout) leaves a disk that is not recorded alone.
+    # (Once a disk is recorded, any smartctl running on it counts, whoever started it: the record is per disk.)
     make_sysfs_block(tmp_path, "sda", size_sectors=1)
     _patch_linux_basics(monkeypatch)
     redirect_sys_class_block(tmp_path, monkeypatch)
     monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
     asked = []
     monkeypatch.setattr(statblk, "find_stuck_smartctl",
-                        lambda older_than: asked.append(older_than) or ({"/dev/sda"} if older_than == 0 else set()))
+                        lambda older_than, unreadable=None: asked.append(older_than) or ({"/dev/sda"} if older_than == 0 else set()))
     commands = _patch_multicmd(monkeypatch, FakeCmdResult(["SMART overall-health self-assessment test result: PASSED"]))
     assert statblk.get_drives_info(output="NAME,SMART", timeout=timeout)[1:] == [["sda1", "OK"]]
     assert asked == ([timeout] if timeout else [])
@@ -520,11 +595,12 @@ def test_a_disk_nothing_was_stopped_on_is_not_scanned_for_and_a_smartctl_of_anot
 
 
 def test_find_stuck_disks_counts_a_recorded_disk_while_a_smartctl_runs_on_it_and_one_older_than_the_timeout(monkeypatch):
-    # sda and sdc were stopped on. sda still has one running, sdc has none any more (it leaves the record). sdb has one that
-    # no stop of ours was on (another tool's, another call's): not stuck. sdd has one older than the timeout, whoever's.
+    # sda and sdc are recorded (a stop was on them). A recorded disk counts while any smartctl runs on it, whoever started
+    # it (the record is per disk): sda still has one, sdc has none any more (it leaves the record). sdb has one but is not
+    # recorded (another tool's, another call's): not stuck. sdd has one older than the timeout, whoever's.
     statblk._STOPPED_SMARTCTL.update({"/dev/sda", "/dev/sdc"})
     monkeypatch.setattr(statblk, "find_stuck_smartctl",
-                        lambda older_than: {"/dev/sda", "/dev/sdb", "/dev/sdd"} if older_than == 0 else {"/dev/sdd"})
+                        lambda older_than, unreadable=None: {"/dev/sda", "/dev/sdb", "/dev/sdd"} if older_than == 0 else {"/dev/sdd"})
     assert statblk.find_stuck_disks(2) == {"/dev/sda", "/dev/sdd"}
     assert statblk._STOPPED_SMARTCTL == {"/dev/sda"}
     assert statblk.find_stuck_disks(0) == {"/dev/sda"}  # no age to count by: the recorded disk only

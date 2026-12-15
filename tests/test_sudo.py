@@ -42,7 +42,7 @@ def _stand_ins(monkeypatch, tmp_path, sign_in="", smartctl=""):
     monkeypatch.setattr(statblk.multiCMD, "USE_SUDO", statblk.multiCMD.USE_SUDO)  # put back after the test
     monkeypatch.setattr(statblk.os, "geteuid", lambda: 1000, raising=False)  # as a user: root needs no sudo (3.6's CI job)
     monkeypatch.setattr(statblk, "SMARTCTL_PATH", smartctl_path)
-    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than: set())
+    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than, unreadable=None: set())
     return log
 
 
@@ -144,7 +144,7 @@ def test_get_drives_info_starts_the_smartctl_commands_in_one_call_with_sudo_left
     monkeypatch.setattr(statblk, "is_block_device", lambda p: True)
     monkeypatch.setattr(statblk, "get_partition_parent_name", lambda p: p.rstrip("0123456789"))
     monkeypatch.setattr(statblk, "parseMount", lambda timeout=0, unanswered=None: {})
-    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than: set())
+    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than, unreadable=None: set())
     monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
     monkeypatch.setattr(statblk, "get_read_write_rate_throughput_iter", lambda p: iter(lambda: (0, 0), None))
     calls = []
@@ -306,7 +306,7 @@ def test_a_stuck_smartctl_under_sudo_gets_no_new_one_at_any_timeout(monkeypatch,
     monkeypatch.setattr(statblk, "SMARTCTL_PATH", smartctl)
     real_find_stuck = statblk.find_stuck_smartctl
     # the age rule is not under test (and a host may run a smartctl that is older than --timeout): only the record is
-    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than: real_find_stuck(0) if older_than == 0 else set())
+    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than, unreadable=None: real_find_stuck(0) if older_than == 0 else set())
     monkeypatch.setattr(statblk, "IS_DARWIN", False)
     monkeypatch.setattr(statblk, "get_blocks", lambda: list(STUCK_DISKS))
     monkeypatch.setattr(statblk, "is_block_device", lambda p: True)
