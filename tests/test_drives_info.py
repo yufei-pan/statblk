@@ -651,9 +651,9 @@ def test_start_smartctl_keeps_1_71s_parameters(tmp_path, monkeypatch, call):
 
 
 def test_a_device_gone_after_its_smartctl_started_still_has_it_joined(tmp_path, monkeypatch):
-    # sdb's node goes (a USB disk pulled) once its smartctl has started: its row reads the disk decided before the starts,
-    # so the smartctl is waited for and its answer shown. Decided again at the row, no disk was found, nothing joined it,
-    # and at -t 0 it would have run on, watched by no row.
+    # sdb's node goes (a USB disk pulled) as the starts begin: the fake takes it away when sda's smartctl starts, before
+    # sdb's own. Its row reads the disk decided before the starts, so the smartctl is waited for and its answer shown.
+    # Decided again at the row, no disk was found, nothing joined it, and at -t 0 it would have run on, watched by no row.
     _two_whole_disks(tmp_path, monkeypatch)
     nodes = {"/dev/sda", "/dev/sdb"}
     monkeypatch.setattr(statblk, "is_block_device", lambda p: p in nodes)
@@ -661,7 +661,7 @@ def test_a_device_gone_after_its_smartctl_started_still_has_it_joined(tmp_path, 
 
     def run_command(command, *a, **k):
         task = ran[command.rsplit(" ", 1)[1]] = FakeCmdResult(PASSED)
-        nodes.discard("/dev/sdb")
+        nodes.discard("/dev/sdb")  # at the first start, sda's: sdb's node is gone before its own start and its row
         return task
     monkeypatch.setattr(statblk.multiCMD, "run_command", run_command)
     rows = statblk.get_drives_info(output="NAME,SMART", timeout=0)
@@ -710,9 +710,10 @@ def test_autofs_mounts_ignored(tmp_path, monkeypatch):
     assert list(table) == ["/dev/sda1"]
 
 
-def test_unmounted_size_is_lsblks_and_sysfs_is_read_once_before_the_starts(monkeypatch):
-    # sysfs's size is read once a refresh, before any smartctl starts (a size of 0 hides the row, and its disk gets no
-    # smartctl: K1); the row shows lsblk's size when lsblk gave one
+def test_unmounted_size_is_lsblks_and_sysfs_is_read_once_a_refresh(monkeypatch):
+    # sysfs's size is read once a refresh, for the decision made before the starts (a size of 0 hides the row, and its disk
+    # gets no smartctl: test_a_whole_disk_of_size_0_gets_no_smartctl_unless_it_is_shown asserts that; no smartctl starts
+    # here); the row shows lsblk's size when lsblk gave one
     _patch_linux_basics(monkeypatch, mounts=defaultdict(list))
     reads = []
     monkeypatch.setattr(statblk, "read_size", lambda p: reads.append(p) or 1)
