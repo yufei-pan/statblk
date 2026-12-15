@@ -10,7 +10,6 @@ Run embedded doctests::
     python -m doctest statblk.py -v
 """
 import argparse
-import errno
 import os
 import re
 import shutil
@@ -286,10 +285,10 @@ _DQ5EC!#DHDFgXGdk4g3ei5Yk;+MP2r$Lpa#>GXh>+jke%68<WFq-bK\%Z*DgUVS1d7M:9eR4O5#4ue(
 NXT&!]Z]mq\T!A+?GXBX'(fXM\_\g!)[d8FY\2(Q_dcVEpMFaP&19N)(:6.2;a\:o.DL'''
 	exec(zlib.decompress(base64.a85decode(_SRC_B85)).decode("utf-8"), multiCMD.__dict__)
 
-version = '1.71'
+version = '1.72'
 VERSION = version
 __version__ = version
-COMMIT_DATE = '2026-12-14'
+COMMIT_DATE = '2026-12-15'
 
 # The sbin directories a non-root PATH often omits: smartmontools installs smartctl there (e.g. Debian), yet `--sudo`
 # exists exactly for non-root users who want SMART; and macOS keeps diskutil in /usr/sbin and mount in /sbin, where
@@ -424,14 +423,11 @@ def populate_lsblk_dicts(stdout, output_fields_set, uuid_dict, fstype_dict, labe
 		except Exception as e:
 			debug_exc('lsblk line', e)
 
-def read_text(path, raise_errors=False):
-	"""The stripped text of a file; None when it can't be read, or with raise_errors the error is raised."""
+def read_text(path):
 	try:
 		with open(path, "r", encoding="utf-8", errors="ignore") as f:
 			return f.read().strip()
 	except Exception:
-		if raise_errors:
-			raise
 		return None
 
 def read_int(path):
@@ -942,45 +938,32 @@ def _boot_seconds():
 	Not /proc/uptime: lxcfs shows a container's own uptime there. 7 is CLOCK_BOOTTIME on Linux (Python 3.6 lacks the name)."""
 	return time.clock_gettime(getattr(time, 'CLOCK_BOOTTIME', 7))
 
-# The errors of a /proc listing or read that say there is nothing to see, however often asked: the process is gone (ENOENT,
-# ESRCH), there is no /proc, or the kernel keeps the process from this user (hidepid=1 answers EPERM for every other
-# user's, hidepid=2 lists none). Any other error (EMFILE or ENFILE out of descriptors, ENOMEM, EIO) is a scan that could
-# not look.
-_PROC_NOTHING_TO_SEE = (errno.ENOENT, errno.ESRCH, errno.EACCES, errno.EPERM)
-
-def find_stuck_smartctl(older_than, proc='/proc', unreadable=None):
+def find_stuck_smartctl(older_than, proc='/proc'):
 	"""Set of disks (real paths) that already have a smartctl running for more
-	than `older_than` seconds (0: of any age), from an earlier refresh, run, cron
-	or other tool, under sudo or not.
+	than `older_than` seconds, from an earlier refresh, run, cron or other tool,
+	under sudo or not.
 
 	On a dying disk smartctl sits in uninterruptible I/O and can't be killed, so
 	starting another one only adds to the pile. Linux only: no /proc, empty set.
 	Only a smartctl's cmdline is read (and that of a process whose comm is a
 	number, see below): reading another process's can block on its memory (swap
-	on a dead disk, a wedged mm lock), and stat touches none.
-
-	unreadable: a list that gets the OSError of each listing or read that failed for a reason other than
-	_PROC_NOTHING_TO_SEE (out of descriptors, as when a refresh holds the few it has for starts). The set may then lack a
-	disk, so an empty answer is not "none": a caller that must not take it so (find_stuck_disks, for its record) looks at
-	the list.
+	on a dead disk, a wedged mm lock), and stat touches none. A scan that could
+	not look (out of descriptors) finds none: the disk then gets a smartctl, whose
+	own answer is its cell.
 	"""
 	stuck = set()
-	if unreadable is None:
-		unreadable = []
 	try:
 		pids = [p for p in os.listdir(proc) if p.isdigit()]
-	except OSError as e:
-		if e.errno not in _PROC_NOTHING_TO_SEE:
-			unreadable.append(e)
-		return stuck
-	try:
 		boot = _boot_seconds()
 		clk_tck = os.sysconf('SC_CLK_TCK')
-	except (AttributeError, OSError, ValueError):
+	except FileNotFoundError:
+		return stuck  # no /proc (macOS)
+	except (AttributeError, OSError, ValueError) as e:
+		debug_exc('find_stuck_smartctl', e)
 		return stuck
 	for pid in pids:
 		try:
-			stat = read_text(os.path.join(proc, pid, 'stat'), raise_errors=True)
+			stat = read_text(os.path.join(proc, pid, 'stat'))
 			# comm (field 2, the executable's basename) may hold spaces and parentheses:
 			# it runs to the last ')', and the numbered fields follow it.
 			comm = stat[stat.index('(') + 1:stat.rindex(')')]
@@ -990,15 +973,12 @@ def find_stuck_smartctl(older_than, proc='/proc', unreadable=None):
 				continue
 			starttime = int(stat.rsplit(')', 1)[1].split()[19])
 			if boot - starttime / clk_tck > older_than:
-				argv = read_text(os.path.join(proc, pid, 'cmdline'), raise_errors=True).split('\0')
+				argv = read_text(os.path.join(proc, pid, 'cmdline')).split('\0')
 				if comm.isdigit() and os.path.basename(argv[0]) != 'smartctl':
 					continue
 				stuck.update(os.path.realpath(a) for a in argv[1:] if a.startswith('/dev/'))
-		except OSError as e:
-			if e.errno not in _PROC_NOTHING_TO_SEE:
-				unreadable.append(e)
-		except (IndexError, ValueError):
-			continue  # exited while its stat was read, or a layout we do not know: not ours to report
+		except (AttributeError, IndexError, OSError, ValueError):
+			continue  # gone or unreadable: not ours to report
 	return stuck
 
 # What `smartctl -n standby` prints when it skips a spun-down drive instead of
@@ -1127,9 +1107,8 @@ def filter_rows(rows, filter_patterns, invert_match):
 # Each smartctl is waited for by its own --timeout, from when it started (Task.start_time), not by the refresh's one
 # deadline alone: a start waits for a free file descriptor since multiCMD 1.81 (many disks, a low `ulimit -n`), so one
 # can start late and be healthy. The deadline stays so that stuck ones do not add up (one in D-state cannot be killed,
-# so waiting its --timeout for each would): the longest the rows wait is the deadline plus one --timeout, and only
-# where starts came late; the refresh's end stop then waits up to STOP_SMARTCTL_WAIT more, once for all of them. A
-# smartctl that had not started by the deadline is stopped and reads UNKNOWN.
+# so waiting its --timeout for each would): the longest a refresh waits is the deadline plus one --timeout, and only
+# where starts came late. A smartctl that had not started by the deadline is stopped and reads UNKNOWN.
 def smartctl_cell(task, timeout, deadline_wall):
 	"""SMART value of a disk, once its smartctl was joined until the refresh's deadline. One still running that started
 	by deadline_wall (a time.time() value) is waited for until start_time + timeout, as long as multiCMD lets it run;
@@ -1155,86 +1134,40 @@ def stop_late_smartctl(smart_infos, deadline_wall):
 		if task is not None and (task.start_time is None or task.start_time > deadline_wall):
 			task.stop = True
 
-# The disks (real paths) whose smartctl an end-of-refresh stop (stop_smartctl) had to stop, in this process: a stop does not
-# always end it (uninterruptible I/O on a dying disk, or under --sudo the smartctl sudo's own child, left behind once sudo
-# is killed), and find_stuck_smartctl then finds it. As _HUNG_STATVFS: what an earlier call left, for the next to see. The
-# record is per disk: while any smartctl runs on a recorded disk, whoever started it, the disk counts (find_stuck_disks).
-# _STOPPED_LOCK guards it and _STOPS_RECORDED, the number of stops that have recorded: two calls at once in one process
-# (library use) update it from two threads, and find_stuck_disks scans /proc between its snapshot and its removal, outside
-# the lock (a cmdline read can block, see find_stuck_smartctl), so a stop may record the disk again in between.
-_STOPPED_SMARTCTL = set()
-_STOPS_RECORDED = 0
-_STOPPED_LOCK = _thread.allocate_lock()
-# How long stop_smartctl waits for the smartctl it stopped to end, in seconds. One that can be killed is gone within
-# milliseconds: stopping 16 or 64 of them took 0.4 s at most at 1/8 of a CPU each (Python 3.9 and 3.11, 24 and 16 runs of
-# each case). One that cannot (uninterruptible I/O) does not end: multiCMD's kill path (_kill_commands, 1.83) signals at
-# once, SIGTERM 0.01 s later, waits up to 1 s for the exit, then SIGKILL and up to 1 s more, 2.01 s at most whatever their
-# number (each is stopped on a thread of its own), and the task's thread then joins its output readers for up to 1 s
-# (_execute). It lives about 3.0 s after the stop, so this wait is spent in full on it. 2.5 s is past the kill path
-# (2.01 s) by 0.5 s for a loaded host, so multiCMD's exit hook does not run it again. What a run pays for one: a
-# one-shot run (--check, -t 2) 0.5 s, as 1.70's exit hook waited out the kill path anyway (measured: 4.63 s against
-# 4.15 s); a -w refresh or a library call 2.5 s, once where the scan can see the smartctl, as the next start then finds the
-# disk recorded and starts none (where it cannot see it, under hidepid for one, every refresh pays it).
-STOP_SMARTCTL_WAIT = 2.5
+def smart_disk(device, block_devices):
+	"""The disk whose SMART the row of device shows (a /dev path: the device's own for a whole disk, its disk's for a
+	partition), or None: the device has no disk (tmpfs, a network share), or neither it nor its disk has a /dev node
+	here (a container that sees the host's /sys). block_devices: what get_blocks() listed. start_smartctl starts
+	smartctl only on these disks, and only for devices that have a row, so a row reads every smartctl it starts."""
+	has_node = is_block_device(device)
+	listed = not IS_DARWIN and device in block_devices
+	parent = get_partition_parent_name(device) if has_node or listed else None
+	return parent if parent and (has_node or is_block_device(parent)) else None
 
-def stop_smartctl(smart_infos):
-	"""Stop each smartctl of smart_infos that still runs or still waits to start: the refresh is over and no row reads its
-	answer any more. That is the smartctl of a disk whose rows never read it (-M and a -D pattern drop a row before its
-	SMART is read; a plain pattern drops one after it) and one a row has read as TIMEOUT or UNKNOWN. Left alone, a smartctl
-	runs on beside the next refresh's own on the disk in watch mode, and a queued start begins later, as descriptors come
-	free. Waits (STOP_SMARTCTL_WAIT) for the stopped ones to end, so one that can be killed is gone when this returns, and
-	records their disks (_STOPPED_SMARTCTL): while a smartctl runs on a recorded disk at a next start_smartctl, under sudo or
-	not and whoever started it (the record is per disk), the disk is stuck and gets no new one."""
-	global _STOPS_RECORDED
-	stopped = {disk: task for disk, task in smart_infos.items() if task is not None and task.thread.is_alive()}
-	for task in stopped.values():
-		task.stop = True
-	deadline = time.monotonic() + STOP_SMARTCTL_WAIT
-	for task in stopped.values():
-		task.thread.join(max(0.0, deadline - time.monotonic()))
-	# recorded after the wait, so a call at the same time (another thread) does not take a smartctl that is being killed for stuck
-	disks = {os.path.realpath(disk) for disk in stopped}
-	if disks:
-		with _STOPPED_LOCK:
-			_STOPPED_SMARTCTL.update(disks)
-			_STOPS_RECORDED += 1
+# At --timeout 0 (no limit) a smartctl of an earlier run or another tool counts as stuck once it is older than this, in
+# seconds: smartmontools' own limit for one SCSI command (SCSI_TIMEOUT_DEFAULT, which "should be longer than the spin up
+# time of a disk in JBOD"), and the kernel's default for an NVMe admin command (from their source, not measured on a disk
+# here). What statblk itself starts at -t 0 is still waited for with no limit.
+STUCK_AGE_WITH_NO_TIMEOUT = 60
 
-def find_stuck_disks(timeout):
-	"""The disks that get no new smartctl: one with a smartctl older than timeout (find_stuck_smartctl; with no timeout,
-	none), and a recorded one (stop_smartctl: a smartctl this process stopped) while any smartctl runs on it, whoever
-	started it. A recorded disk where none runs any more leaves the record, unless a stop recorded again while the scan
-	ran (the next start looks again). A scan that could not look (find_stuck_smartctl's unreadable) leaves the record
-	whole, and every recorded disk counts as stuck: a smartctl it could not see may still be there."""
-	stuck = find_stuck_smartctl(timeout) if timeout else set()
-	with _STOPPED_LOCK:
-		recorded = set(_STOPPED_SMARTCTL)
-		stops = _STOPS_RECORDED
-	if recorded:
-		unreadable = []
-		running = find_stuck_smartctl(0, unreadable=unreadable)
-		if unreadable:
-			running = recorded
-		with _STOPPED_LOCK:
-			if _STOPS_RECORDED == stops:
-				_STOPPED_SMARTCTL.difference_update(recorded - running)
-		stuck |= recorded & running
-	return stuck
-
-def start_smartctl(block_devices, timeout):
-	"""Start `smartctl -n standby -H` on the disk of each of block_devices that has SMART, every one in one multiCMD call
-	that does not wait: with --sudo (multiCMD.set_sudo) the only call that runs under sudo, so a refresh signs in once
-	(one `sudo -v`), and no call, so no sudo, when no disk needs one. Returns {disk: its Task}, None for a disk that gets
-	no new smartctl (find_stuck_disks): one where a smartctl older than timeout is still running, or a disk that
-	stop_smartctl recorded where any smartctl still is (at any timeout, 0 too)."""
+def start_smartctl(devices, timeout, block_devices=None):
+	"""Start `smartctl -n standby -H` on the disk whose SMART the row of each of devices shows (smart_disk), where it
+	has SMART, every one in one multiCMD call that does not wait: with --sudo (multiCMD.set_sudo) the only call that runs
+	under sudo, so a refresh signs in once (one `sudo -v`), and no call, so no sudo, when no disk needs one. devices: the
+	devices that have a row; block_devices: what get_blocks() listed (None: devices). Returns {disk: its Task}, None for
+	a disk where a smartctl older than timeout (STUCK_AGE_WITH_NO_TIMEOUT at 0) is still running (find_stuck_smartctl),
+	which gets no new one."""
+	if block_devices is None:
+		block_devices = devices
 	smart_infos = {}
 	disks = []
 	stuck_disks = None
-	for block_device in block_devices:
-		disk = get_partition_parent_name(block_device)
+	for device in devices:
+		disk = smart_disk(device, block_devices)
 		if disk in smart_infos or not has_smart(disk):
 			continue
 		if stuck_disks is None:
-			stuck_disks = find_stuck_disks(timeout)
+			stuck_disks = find_stuck_smartctl(timeout or STUCK_AGE_WITH_NO_TIMEOUT)
 		smart_infos[disk] = None
 		if os.path.realpath(disk) not in stuck_disks:
 			disks.append(disk)
@@ -1289,7 +1222,26 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 		lsblk_cmd = 'lsblk -b -n -p -o NAME,SIZE,FSTYPE,UUID,LABEL,MODEL,SERIAL -P'
 		lsblk_result = multiCMD.run_command(lsblk_cmd, timeout=timeout, quiet=True, wait_for_return=False, return_object=True,
 			use_sudo=False)
-	smart_infos = start_smartctl(block_devices, timeout) if 'SMART' in output_fields_set and SMARTCTL_PATH else {}
+	# The devices that get a row, before any smartctl starts: -M and a -D pattern leave a device out, and its disk gets no
+	# smartctl unless a device that has a row reads it (smart_disk). A row waits for every smartctl that starts (its
+	# --timeout, or with no limit at -t 0), so none is left running when the refresh ends but a stuck one.
+	mount_table = parseMount(timeout, unanswered=unanswered)
+	target_devices = set(block_devices)
+	if pseudo:
+		target_devices.update(mount_table.keys())
+	if filter_patterns and match_devname_only:
+		pattern = compile_filter_pattern(filter_patterns)
+		filtered_devices = set()
+		for device in target_devices:
+			match = any(pattern.search(name) for name in device_names(device))
+			if (match and not invert_match) or (not match and invert_match):
+				filtered_devices.add(device)
+		target_devices = filtered_devices
+	if mounted_only:
+		target_devices.intersection_update(mount_table)
+	target_devices = sorted(target_devices, key=natural_sort_key)
+	smart_infos = (start_smartctl(target_devices, timeout, block_devices) if 'SMART' in output_fields_set and SMARTCTL_PATH
+		else {})
 	smart_status = {}
 	# One deadline for the whole refresh: a smartctl stuck in D-state on a dying
 	# disk can't be killed, so waiting `timeout` per partition would add up. It starts
@@ -1310,19 +1262,6 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 			else:
 				sysfs_block_path = os.path.join('/sys/class/block', os.path.basename(block_device))
 				tptDict[block_device] = get_read_write_rate_throughput_iter(sysfs_block_path)
-	mount_table = parseMount(timeout, unanswered=unanswered)
-	target_devices = set(block_devices)
-	if pseudo:
-		target_devices.update(mount_table.keys())
-	if filter_patterns and match_devname_only:
-		pattern = compile_filter_pattern(filter_patterns)
-		filtered_devices = set()
-		for device in target_devices:
-			match = any(pattern.search(name) for name in device_names(device))
-			if (match and not invert_match) or (not match and invert_match):
-				filtered_devices.add(device)
-		target_devices = filtered_devices
-	target_devices = sorted(target_devices, key=natural_sort_key)
 	uuid_dict = {}
 	if 'UUID' in output_fields_set:
 		uuid_dict = build_symlink_dict("/dev/disk/by-uuid")
@@ -1358,8 +1297,6 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 			if 'LABEL' in output_fields_set and info.get('LABEL'):
 				label_dict[devname] = info['LABEL']
 	for device_name in target_devices:
-		if mounted_only and device_name not in mount_table:
-			continue
 		device_properties = defaultdict(str)
 		device_properties['NAME'] = display_device_name(get_mapper_path(device_name), full)
 		# fstype, size, fsuse%, mountpoint, rtpt, wtpt, lable, uuid are partition specific
@@ -1389,21 +1326,22 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 					parent_sysfs_path = os.path.realpath(os.path.join('/sys/class/block', os.path.basename(parent_name))) if parent_name else None
 					device_properties['DISCARD'] = read_discard_support(parent_sysfs_path)
 		# SMART is the whole disk's: a partition with no /dev node of its own reads its disk's when the disk's node is here
-		if has_node or (parent_name and is_block_device(parent_name)):
-			if parent_name in smart_infos:
-				if parent_name not in smart_status:
-					smart_info_obj = smart_infos[parent_name]
+		disk = smart_disk(device_name, block_devices)
+		if disk:
+			if disk in smart_infos:
+				if disk not in smart_status:
+					smart_info_obj = smart_infos[disk]
 					if smart_info_obj is None:
-						smart_status[parent_name] = 'TIMEOUT'  # an earlier smartctl is stuck on this disk
+						smart_status[disk] = 'TIMEOUT'  # an earlier smartctl is stuck on this disk
 					else:
 						smart_info_obj.thread.join(_remaining(deadline))
 						if not late_stopped and smart_info_obj.thread.is_alive():
 							# the deadline has come: no start still waiting for a descriptor goes on (any disk's)
 							stop_late_smartctl(smart_infos, deadline_wall)
 							late_stopped = True
-						smart_status[parent_name] = smartctl_cell(smart_info_obj, timeout, deadline_wall)
-				device_properties['SMART'] = smart_status[parent_name]
-			elif 'SMART' in output_fields_set and not SMARTCTL_PATH and has_smart(parent_name):
+						smart_status[disk] = smartctl_cell(smart_info_obj, timeout, deadline_wall)
+				device_properties['SMART'] = smart_status[disk]
+			elif 'SMART' in output_fields_set and not SMARTCTL_PATH and has_smart(disk):
 				device_properties['SMART'] = 'NO SMARTCTL'
 		elif 'SMART' in output_fields_set and listed and has_sysfs_device(parent_name or device_name):
 			# a hardware disk that sysfs lists but this system has no /dev node for, nor for its disk (a container that
@@ -1469,9 +1407,6 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 				continue
 			device_properties['SIZE'] = '' if size_bytes is None else format_size(size_bytes, print_bytes, use_1024)
 			output_list.append([device_properties[output_field] for output_field in output_fields])
-	# every refresh, -t 0 too: no row reads a smartctl from here on, so one still running (its disk's rows never read it, or
-	# it is stuck), or still waiting to start, is stopped
-	stop_smartctl(smart_infos)
 	if filter_patterns and not match_devname_only:
 		output_list = filter_rows(output_list, filter_patterns, invert_match)
 	elif invert_match and not filter_patterns:

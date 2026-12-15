@@ -259,10 +259,11 @@ def test_diskutil_and_mount_that_did_not_answer_are_recorded(monkeypatch, return
     assert unanswered == ({} if returncode == 0 else {"diskutil": returncode, "mount": returncode})
 
 
-@pytest.mark.parametrize("returncode, expected", [(124, ["diskutil", "mount"]), (0, []), (1, [])])
+@pytest.mark.parametrize("returncode, expected", [(124, ["mount", "diskutil"]), (0, []), (1, [])])
 def test_get_drives_info_records_diskutil_and_mount(monkeypatch, returncode, expected):
     # The whole path: what main() prints and decides from comes through get_drives_info's own record; its `cut` list
-    # (1.62) still gets what the timeout stopped.
+    # (1.62) still gets what the timeout stopped, in the order they ran: mount first, as -M needs its answer before any
+    # smartctl starts (1.72; diskutil ran first before).
     _darwin_commands(monkeypatch)
     _fake_dev_listing(monkeypatch, ["disk3", "disk3s1"])
     monkeypatch.setattr(statblk, "is_block_device", lambda p: True)
@@ -280,6 +281,26 @@ def test_get_drives_info_records_diskutil_and_mount(monkeypatch, returncode, exp
     assert cut == expected
     assert unanswered == ({} if returncode == 0 else {"diskutil": returncode, "mount": returncode})
     assert [r[0] for r in rows[1:]] == ["disk3", "disk3s1"]  # disk3, unmounted, has its diskutil size
+
+
+def test_mount_runs_before_the_smartctl_starts_and_diskutil_after_them(monkeypatch):
+    # -M needs to know what is mounted before any smartctl starts (a disk none of whose rows is shown gets none), so
+    # macOS's mount runs first, then the smartctl commands, then diskutil once the deadline is set after them (1.71:
+    # smartctl, diskutil, mount). With -M only the disks with a mounted volume get a smartctl: disk0 and disk2 have none.
+    _darwin_machine(monkeypatch)
+    monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
+    commands = []
+
+    def run_command(command, **k):
+        commands.append(command)
+        if "smartctl" in command:
+            return FakeCmdResult(["SMART Health Status: OK"])
+        return FakeCmdResult(*((MACOS26_MOUNT, 0) if command == MOUNT else (MACOS26_DISKUTIL, 0)))
+    monkeypatch.setattr(statblk.multiCMD, "run_command", run_command)
+    rows = statblk.get_drives_info(output="NAME,SIZE,SMART", mounted_only=True, timeout=2)
+    assert [command.split()[0].rsplit("/", 1)[1] for command in commands] == ["mount", "smartctl", "smartctl", "diskutil"]
+    assert sorted(command.rsplit(" ", 1)[1] for command in commands if "smartctl" in command) == ["/dev/disk1", "/dev/disk3"]
+    assert {row[2] for row in rows[1:]} == {"OK"}
 
 
 def test_a_silent_diskutil_and_mount_are_stopped_and_recorded(monkeypatch, tmp_path):
