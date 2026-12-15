@@ -12,7 +12,10 @@ import pytest
 import statblk
 from fakes import make_sysfs_block, redirect_sys_class_block
 
-DISKS = ["/dev/sda", "/dev/sdb", "/dev/sdc", "/dev/sdd"]
+# disks no host has, so that no smartctl of another process (cron, another test run, statblk itself) is on them: the checks for
+# a stuck smartctl look at every process
+DISKS = ["/dev/statblktest-a", "/dev/statblktest-b", "/dev/statblktest-c", "/dev/statblktest-d"]
+CELLS = {name[5:]: "OK" for name in DISKS}
 
 
 @pytest.fixture
@@ -22,7 +25,7 @@ def four_disks(monkeypatch, tmp_path):
     smartctl = tmp_path / "smartctl"
     smartctl.write_text('#!/bin/sh\nsleep 0.3\necho "SMART overall-health self-assessment test result: PASSED"\n')
     smartctl.chmod(smartctl.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    for name in ("sda", "sdb", "sdc", "sdd"):
+    for name in (disk[5:] for disk in DISKS):
         make_sysfs_block(tmp_path, name, size_sectors=8)
     redirect_sys_class_block(tmp_path, monkeypatch)
     monkeypatch.setattr(statblk, "SMARTCTL_PATH", str(smartctl))
@@ -38,7 +41,9 @@ def _cells(rows):
     return {row[0]: row[1] for row in rows[1:]}
 
 
-@pytest.mark.parametrize("timeout", [None, 2], ids=["no timeout", "a timeout"])
+# 30 s, not the default 2: the smartctl answers in 0.3 s, and with 1/32 of a CPU a stand-in missed a deadline of 2 s (15 of
+# 16 runs read TIMEOUT, in the fix round's loops)
+@pytest.mark.parametrize("timeout", [None, 30], ids=["no timeout", "a timeout"])
 def test_a_call_while_another_reads_its_smartctl_reads_ok(four_disks, timeout):
     # B starts 0.1 s into A's 0.3 s smartctl: A's are running, children of this process, and not stuck.
     answers = {}
@@ -52,7 +57,7 @@ def test_a_call_while_another_reads_its_smartctl_reads_ok(four_disks, timeout):
     b.start()
     a.join(60)
     b.join(60)
-    assert answers == {label: {"sda": "OK", "sdb": "OK", "sdc": "OK", "sdd": "OK"} for label in ("A", "B")}
+    assert answers == {"A": CELLS, "B": CELLS}
 
 
 def test_a_call_right_after_one_that_stopped_its_smartctl_reads_ok(four_disks):
@@ -61,5 +66,4 @@ def test_a_call_right_after_one_that_stopped_its_smartctl_reads_ok(four_disks):
     # pairs, for the 0.01 s a smartctl takes to die.
     for _ in range(6):
         assert statblk.get_drives_info(output="NAME,SMART", mounted_only=True, timeout=None)[1:] == []
-        assert _cells(statblk.get_drives_info(output="NAME,SMART", timeout=None)) == {
-            "sda": "OK", "sdb": "OK", "sdc": "OK", "sdd": "OK"}
+        assert _cells(statblk.get_drives_info(output="NAME,SMART", timeout=None)) == CELLS

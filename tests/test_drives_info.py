@@ -519,6 +519,17 @@ def test_a_disk_nothing_was_stopped_on_is_not_scanned_for_and_a_smartctl_of_anot
     assert [c for c in commands if "smartctl" in c] == ["/usr/sbin/smartctl -n standby -H /dev/sda"]
 
 
+def test_find_stuck_disks_counts_a_recorded_disk_while_a_smartctl_runs_on_it_and_one_older_than_the_timeout(monkeypatch):
+    # sda and sdc were stopped on. sda still has one running, sdc has none any more (it leaves the record). sdb has one that
+    # no stop of ours was on (another tool's, another call's): not stuck. sdd has one older than the timeout, whoever's.
+    statblk._STOPPED_SMARTCTL.update({"/dev/sda", "/dev/sdc"})
+    monkeypatch.setattr(statblk, "find_stuck_smartctl",
+                        lambda older_than: {"/dev/sda", "/dev/sdb", "/dev/sdd"} if older_than == 0 else {"/dev/sdd"})
+    assert statblk.find_stuck_disks(2) == {"/dev/sda", "/dev/sdd"}
+    assert statblk._STOPPED_SMARTCTL == {"/dev/sda"}
+    assert statblk.find_stuck_disks(0) == {"/dev/sda"}  # no age to count by: the recorded disk only
+
+
 def test_stop_smartctl_records_the_disks_it_stopped_after_it_waited_for_them(monkeypatch, clock):
     # A smartctl that still runs (or waits to start) is stopped and waited for, STOP_SMARTCTL_WAIT at most for all of them
     # (each is stopped on a thread of its own); one that ended, and a disk with no smartctl, are left. The disks are

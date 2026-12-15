@@ -34,7 +34,9 @@ WAIT_BOUND = 20
 # stop came (its process being created, or multiCMD's thread waking). The helper frees the descriptors only 1.5 s past the
 # deadline, so a start that the deadline's stop did not stop begins no sooner than that: with the stop made a no-op, every
 # start that waited began 1.5 s or more past it (the case then fails). With the stop in place none began after the deadline
-# in 72 runs at 1/8 of a CPU each (the latest began 1.0 s before it: the starts that can come as the refresh begins).
+# in 72 runs at 1/8 of a CPU each (the latest began 1.0 s before it: the starts that can come as the refresh begins), nor in
+# 24 runs at 1/16. At 1/32 3 of 24 runs failed: in one a start under way at the deadline began 1.2 to 3.3 s after it, in two
+# the starved refresh left no start waiting. That is a load nothing here has measured (the worst on this host is about 1/7).
 LATE = 1.0
 # where multiCMD's starts cannot wait (a glibc Python without _ctypes, its own limit since 1.81), a start past the limit
 # fails at once instead: nothing is left waiting for the refresh to stop
@@ -85,8 +87,9 @@ def test_a_start_waiting_for_a_descriptor_at_the_deadline_is_stopped_reads_unkno
     assert deadline is not None, "the deadline's stop did not come, with smartctl still running at it"
     in_time = {disk for disk, task in after.items() if task["start_time"] is not None and task["start_time"] <= deadline}
     assert in_time
-    assert not {disk for disk, task in after.items() if task["start_time"] is not None and task["start_time"] > deadline + LATE}, \
-        "a start began long after the deadline: its stop did not keep it from starting"
+    late = {disk: round(task["start_time"] - deadline, 2) for disk, task in after.items()
+            if task["start_time"] is not None and task["start_time"] > deadline + LATE}
+    assert not late, "a start began long after the deadline (seconds): its stop did not keep it from starting: %s" % late
     # (the refresh's end stops every one still running, so what the in-time ones' flags read at the return is not set)
     assert all(task["stopped"] for disk, task in answer["at_return"].items() if disk not in in_time)
     assert {disk: cells[disk] for disk in never} == {disk: "UNKNOWN" for disk in never}

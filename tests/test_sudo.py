@@ -262,7 +262,10 @@ def test_stop_smartctl_stops_what_runs_or_waits_and_leaves_what_ended(tmp_path):
 # A smartctl that cannot be stopped, under --sudo: sudo runs it as its own child (fork: the stand-in above ends in
 # `exec "$@"`, which makes the smartctl statblk's direct child), so no rule that looks at statblk's own children finds it
 # (1.71 as built, at -t 0), and once sudo is killed it is an orphan.
-FORKING_SUDO = '[ "$1" = -n ] && shift\n[ "$1" = -v ] && exit 0\necho "sudo $$" >> {log}\n"$@" &\nwait $!\n'
+# disks no host has, so that no smartctl of another process (cron, another test run, statblk itself) is on them: the check
+# for a stuck smartctl looks at every process
+STUCK_DISKS = ["/dev/statblktest-a", "/dev/statblktest-b", "/dev/statblktest-c"]
+FORKING_SUDO ='[ "$1" = -n ] && shift\n[ "$1" = -v ] && exit 0\necho "sudo $$" >> {log}\n"$@" &\nwait $!\n'
 
 
 def _signals_reach_nothing(proc, pgid, sig):
@@ -294,7 +297,7 @@ def test_a_stuck_smartctl_under_sudo_gets_no_new_one_at_any_timeout(monkeypatch,
     sudo = _script(bin_dir / "sudo", FORKING_SUDO.format(log=shlex.quote(str(sudo_log))))
     # a stand-in smartctl stays a shell with a `sleep` child, as a smartctl is a process of its own (comm "smartctl")
     smartctl = _script(bin_dir / "smartctl", f'echo "$4 $$" >> {shlex.quote(str(log))}\nsleep 30\n')
-    for name in ("sda", "sdb", "sdc"):
+    for name in (os.path.basename(disk) for disk in STUCK_DISKS):
         make_sysfs_block(tmp_path, name, size_sectors=8)
     redirect_sys_class_block(tmp_path, monkeypatch)
     monkeypatch.setattr(statblk.multiCMD, "SUDO_PATH", sudo)
@@ -305,7 +308,7 @@ def test_a_stuck_smartctl_under_sudo_gets_no_new_one_at_any_timeout(monkeypatch,
     # the age rule is not under test (and a host may run a smartctl that is older than --timeout): only the record is
     monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than: real_find_stuck(0) if older_than == 0 else set())
     monkeypatch.setattr(statblk, "IS_DARWIN", False)
-    monkeypatch.setattr(statblk, "get_blocks", lambda: list(DISKS))
+    monkeypatch.setattr(statblk, "get_blocks", lambda: list(STUCK_DISKS))
     monkeypatch.setattr(statblk, "is_block_device", lambda p: True)
     monkeypatch.setattr(statblk, "get_partition_parent_name", lambda p: p)
     monkeypatch.setattr(statblk, "parseMount", lambda timeout=0, unanswered=None: {})
@@ -317,7 +320,7 @@ def test_a_stuck_smartctl_under_sudo_gets_no_new_one_at_any_timeout(monkeypatch,
         # sudo, killed before its fork, would leave no smartctl to be stuck
         if any(task is not None for task in smart_infos.values()):
             for _ in range(200):
-                if log.exists() and len(log.read_text().splitlines()) == len(DISKS):
+                if log.exists() and len(log.read_text().splitlines()) == len(STUCK_DISKS):
                     break
                 time.sleep(0.05)
         return real_stop_smartctl(smart_infos)
@@ -328,8 +331,8 @@ def test_a_stuck_smartctl_under_sudo_gets_no_new_one_at_any_timeout(monkeypatch,
             assert statblk.get_drives_info(output="NAME,SMART", mounted_only=True, timeout=timeout)[1:] == []
         rows = statblk.get_drives_info(output="NAME,SMART", timeout=timeout)
         started = [line.split() for line in log.read_text().splitlines()]
-        assert sorted(disk for disk, pid in started) == DISKS  # one each, over four refreshes
-        assert {row[0]: row[1] for row in rows[1:]} == {"sda": "TIMEOUT", "sdb": "TIMEOUT", "sdc": "TIMEOUT"}
+        assert sorted(disk for disk, pid in started) == STUCK_DISKS  # one each, over four refreshes
+        assert {row[0]: row[1] for row in rows[1:]} == {os.path.basename(disk): "TIMEOUT" for disk in STUCK_DISKS}
         for disk, pid in started:  # the premise: the stop did not end them
             os.kill(int(pid), 0)
     finally:
