@@ -9,10 +9,12 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   `hidepid` (common on shared nodes), where a non-root user running `statblk --sudo -w` or a non-root cron
   `statblk --sudo --check` cannot see the stuck smartctl, which runs as root; or statblk in a fresh container with its
   own process namespace (a stuck smartctl from earlier runs or from the host is not visible). There, as in 1.57,
-  each refresh or run whose smartctl gets stuck adds one more stuck process.
+  each refresh or run whose smartctl gets stuck adds one more stuck process, and from 1.71 each `-w` refresh with such a
+  smartctl also waits the end stop's 2.5 s for it (1.70 did not).
 - Why: nothing statblk can do makes `/proc` show processes the kernel hides from it.
-- Revisit when: someone runs statblk that way on a host with a dying disk.
-- Approved: 2026-10-29, the user chose "Known limitation (Recommended)".
+- Revisit when: someone runs statblk that way on a host with a dying disk, or with 1.72's design check of the record.
+- Approved: 2026-10-29, the user chose "Known limitation (Recommended)". The 2.5 s clause: chief's decision C783,
+  2026-12-15, "(A)", widening that entry by one clause (it touches the release gate; the user may reverse it).
 
 ### `--check` does not judge a whole disk whose size reads zero
 - Kind: known limitation
