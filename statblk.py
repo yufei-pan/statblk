@@ -1098,6 +1098,24 @@ def filter_rows(rows, filter_patterns, invert_match):
 	pattern = compile_filter_pattern(filter_patterns)
 	return [rows[0]] + [row for row in rows[1:] if any(pattern.search(field) for field in row) != bool(invert_match)]
 
+# A smartctl still running when the refresh's deadline comes reads TIMEOUT only if it had run this share of --timeout
+# (see smartctl_cut), not all of it: the commands start one after another on threads, many after the deadline's clock
+# began. Measured 2026-12-14 in Docker (Python 3.6, 3.11 and 3.14; 24 to 600 disks; free descriptors) a command started
+# up to 0.24 s after start_smartctl returned, and a smartctl hung on every one of 100 disks (killable, 3.11) read TIMEOUT
+# on 84 to 87 of them with this share, as before the share (83 to 85), and on 3 with all of --timeout. With the default
+# 2 s, one that had run under 1.5 s (it started behind slow ones, for a free descriptor) reads UNKNOWN.
+SMARTCTL_RAN_SHARE = 0.75
+
+def smartctl_cut(task, timeout):
+	"""SMART value of a smartctl that was still running when the refresh's deadline came: TIMEOUT when it had run for
+	SMARTCTL_RAN_SHARE of --timeout, so the disk was given its time and did not answer; UNKNOWN when it started later,
+	or never did (a start waits for a free file descriptor since multiCMD 1.81: Task.start_time is None until then),
+	so nobody could tell. timeout: the seconds the refresh was given (not 0: no deadline came)."""
+	started = task.start_time
+	if started is not None and time.time() - started >= timeout * SMARTCTL_RAN_SHARE:
+		return 'TIMEOUT'
+	return 'UNKNOWN'
+
 def start_smartctl(block_devices, timeout):
 	"""Start `smartctl -n standby -H` on the disk of each of block_devices that has SMART, every one in one multiCMD call
 	that does not wait: with --sudo (multiCMD.set_sudo) the only call that runs under sudo, so a refresh signs in once
@@ -1263,8 +1281,10 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 					smart_info_obj = smart_infos[parent_name]
 					if smart_info_obj is not None:
 						smart_info_obj.thread.join(_remaining(deadline))
-					if smart_info_obj is None or smart_info_obj.thread.is_alive():
-						smart_status[parent_name] = 'TIMEOUT'
+					if smart_info_obj is None:
+						smart_status[parent_name] = 'TIMEOUT'  # an earlier smartctl is stuck on this disk
+					elif smart_info_obj.thread.is_alive():
+						smart_status[parent_name] = smartctl_cut(smart_info_obj, timeout)
 					else:
 						# smartctl answered but gave no verdict (RAID HBA, unsupported device).
 						smart_status[parent_name] = parse_smart_health(smart_info_obj.stdout) or 'UNKNOWN'

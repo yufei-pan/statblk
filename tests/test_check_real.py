@@ -5,6 +5,7 @@ exit and the rows."""
 import errno
 import json
 import os
+import time
 
 import pytest
 
@@ -490,6 +491,41 @@ def test_linux_watch_keeps_an_idle_devices_failed_mount_after_the_first_refresh(
     code, tables, out, err = _run_tables(monkeypatch, capsys, ["-w", "1", "-t", "2", "-o", "NAME,FSUSE%"], run, usage)
     assert code == 130 and len(tables) == 2
     assert ["sda1", cell] in tables[0] and tables[1][1:] == [["sda1", cell]]
+
+
+# A smartctl still running when the refresh's deadline comes (FakeCmdResult(alive=True): its join returns at once, as a
+# thread that is still running does at the deadline). It reads TIMEOUT, a problem (exit 1), only after it ran most of
+# --timeout (SMARTCTL_RAN_SHARE); one that started later (1.69: behind others, for a free file descriptor) or never
+# started could not tell: UNKNOWN, exit 3. 1.69 read all of them TIMEOUT. Timeout 2 s: the share is 1.5 s.
+RUNNING_AT_THE_DEADLINE = [
+    pytest.param(3600, "TIMEOUT", 1, id="ran far past --timeout (stuck)"),
+    pytest.param(2.0, "TIMEOUT", 1, id="ran its --timeout"),
+    pytest.param(1.7, "TIMEOUT", 1, id="ran most of it"),
+    pytest.param(1.0, "UNKNOWN", 3, id="started late, ran half"),
+    pytest.param(0.4, "UNKNOWN", 3, id="started late, ran a fifth"),
+    pytest.param(0.0, "UNKNOWN", 3, id="had just started"),
+    pytest.param(None, "UNKNOWN", 3, id="never started"),
+]
+
+
+def _running_at_the_deadline(monkeypatch, tmp_path, ran):
+    """_linux, with sdb's smartctl still running at the deadline after `ran` seconds (None: it never started)."""
+    healthy = _linux(monkeypatch, tmp_path, "/dev/none")
+
+    def run_command(command, *a, **k):
+        if "smartctl" in command and command.endswith(" /dev/sdb"):
+            return FakeCmdResult([], returncode=None, alive=True, start_time=None if ran is None else time.time() - ran)
+        return healthy(command, *a, **k)
+    return run_command
+
+
+@pytest.mark.parametrize("ran, smart, exit_status", RUNNING_AT_THE_DEADLINE)
+def test_linux_smartctl_running_at_the_deadline_is_timeout_only_when_it_ran_its_timeout(monkeypatch, capsys, tmp_path,
+                                                                                      ran, smart, exit_status):
+    run = _running_at_the_deadline(monkeypatch, tmp_path, ran)
+    assert _run(monkeypatch, capsys, ["--check", "-t", "2"], run) == (exit_status, ["sdb", "sdb1"], "T\n", "")
+    rows = statblk.get_drives_info(output="NAME,SMART", timeout=2)
+    assert {name: cell for name, cell in rows[1:]} == {"sda": "OK", "sda1": "OK", "sdb": smart, "sdb1": smart}
 
 
 # The cut rule, one case per cell, through the real get_drives_info: a healthy host whose command --timeout stopped

@@ -2,12 +2,15 @@ import os
 
 
 class FakeCmdResult:
-    def __init__(self, stdout=None, returncode=0, alive=False):
+    def __init__(self, stdout=None, returncode=0, alive=False, start_time=None):
         self.stdout = list(stdout or [])
         self.returncode = returncode
         self.join_timeouts = []
         self.alive = alive
         self.thread = self
+        # multiCMD's Task.start_time: time.time() when the command started, None until then (a start that waits for
+        # a free file descriptor, multiCMD 1.81 and later). Matters only to a command still running at the deadline.
+        self.start_time = start_time
 
     def join(self, timeout=None):
         self.join_timeouts.append(timeout)

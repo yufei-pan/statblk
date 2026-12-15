@@ -1,5 +1,6 @@
 import errno
 import os
+import time
 from collections import defaultdict
 from types import SimpleNamespace
 
@@ -401,19 +402,22 @@ def test_sysfs_caches_refresh_between_calls(tmp_path, monkeypatch):
     assert second[1:] == [["sda", "Yes"]]
 
 
-def test_stuck_smartctl_waited_once_and_marked_timeout(tmp_path, monkeypatch):
-    # smartctl in D-state on a dying disk: terminate/kill can't reap it.
+@pytest.mark.parametrize("ran, smart", [(3600, "TIMEOUT"), (0.2, "UNKNOWN"), (None, "UNKNOWN")],
+                         ids=["stuck", "started late", "never started"])
+def test_smartctl_running_at_the_deadline_waited_once_and_marked(tmp_path, monkeypatch, ran, smart):
+    # smartctl in D-state on a dying disk: terminate/kill can't reap it. One that started late (1.69: it waited for a
+    # free file descriptor), or not at all, could not tell. Each disk's partitions share one wait and one value.
     make_sysfs_block(tmp_path, "sda", size_sectors=1)
     _patch_linux_basics(
         monkeypatch, devices=["/dev/sda1", "/dev/sda2", "/dev/sda3"], mounts=defaultdict(list)
     )
     redirect_sys_class_block(tmp_path, monkeypatch)
     monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
-    stuck = FakeCmdResult([], None, alive=True)
-    _patch_multicmd(monkeypatch, stuck)
+    running = FakeCmdResult([], None, alive=True, start_time=None if ran is None else time.time() - ran)
+    _patch_multicmd(monkeypatch, running)
     rows = statblk.get_drives_info(output="NAME,SMART", timeout=2)
-    assert rows[1:] == [["sda1", "TIMEOUT"], ["sda2", "TIMEOUT"], ["sda3", "TIMEOUT"]]
-    assert len(stuck.join_timeouts) == 1
+    assert rows[1:] == [["sda1", smart], ["sda2", smart], ["sda3", smart]]
+    assert len(running.join_timeouts) == 1
 
 
 def test_disk_with_stuck_smartctl_gets_no_new_one(tmp_path, monkeypatch):
