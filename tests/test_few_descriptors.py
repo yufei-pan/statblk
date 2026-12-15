@@ -124,8 +124,9 @@ def test_a_smartctl_still_running_when_the_refresh_returns_is_stopped(tmp_path, 
     # -M leaves every row unread, and every smartctl hangs: the ones that started were not stopped when the refresh
     # returned, so a watch refresh made after a pause shorter than --timeout (or at -t 0, whatever the pause) started
     # another beside each, one more a refresh (1.70, 1.69 the same). No open-file limit here: all of them start. 1.70
-    # leaves them running for the 5 s of --timeout, and for ever at -t 0; the stop now waits for them, so none runs as
-    # the refresh returns (alive_at_return). The helper's look after it ends when they are gone: not a proof of its own
+    # leaves them running for the 5 s of --timeout, and for ever at -t 0; the stop now ends them, so none runs as the
+    # refresh returns (alive_at_return). This stand-in dies at the stop's first signal, so the test shows the stop, not
+    # its wait (tests/test_two_refreshes.py's stop test shows the wait). The helper's look after it ends when they are gone: not a proof of its own
     # at -t 5, where multiCMD's own 5 s timeout kills them inside that look even when nothing stopped them.
     answer = _refresh(tmp_path, timeout=timeout, mounted_only=True, hang="silent", disks=16, nofile=None, until="gone",
                       settle=WAIT_BOUND)
