@@ -262,9 +262,9 @@ def test_stop_smartctl_stops_what_runs_or_waits_and_leaves_what_ended(tmp_path):
 # A smartctl that cannot be stopped, under --sudo: sudo runs it as its own child (fork: the stand-in above ends in
 # `exec "$@"`, which makes the smartctl statblk's direct child), so no rule that looks at statblk's own children finds it
 # (1.71 as built, at -t 0), and once sudo is killed it is an orphan.
-# disks no host has, so that no smartctl of another process (cron, another test run, statblk itself) is on them: the check
-# for a stuck smartctl looks at every process
-STUCK_DISKS = ["/dev/statblktest-a", "/dev/statblktest-b", "/dev/statblktest-c"]
+# disks no host has, with this process's id in the name, so that no smartctl of another process (cron, another run of this
+# test on the host) is on them: the check for a stuck smartctl looks at every process
+STUCK_DISKS = ["/dev/statblktest%d-%s" % (os.getpid(), name) for name in "abc"]
 FORKING_SUDO ='[ "$1" = -n ] && shift\n[ "$1" = -v ] && exit 0\necho "sudo $$" >> {log}\n"$@" &\nwait $!\n'
 
 
@@ -282,6 +282,7 @@ def _signals_reach_sudo_only(proc, pgid, sig):
         pass
 
 
+@pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="the check for a stuck smartctl reads /proc, which this system has not")
 @pytest.mark.parametrize("timeout", [0, 3])
 @pytest.mark.parametrize("signals", [_signals_reach_nothing, _signals_reach_sudo_only],
                          ids=["no signal reaches it", "sudo is killed and leaves it an orphan"])
@@ -306,7 +307,8 @@ def test_a_stuck_smartctl_under_sudo_gets_no_new_one_at_any_timeout(monkeypatch,
     monkeypatch.setattr(statblk, "SMARTCTL_PATH", smartctl)
     real_find_stuck = statblk.find_stuck_smartctl
     # the age rule is not under test (and a host may run a smartctl that is older than --timeout): only the record is
-    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than, unreadable=None: real_find_stuck(0) if older_than == 0 else set())
+    monkeypatch.setattr(statblk, "find_stuck_smartctl",
+                        lambda older_than, unreadable=None: real_find_stuck(0, unreadable=unreadable) if older_than == 0 else set())
     monkeypatch.setattr(statblk, "IS_DARWIN", False)
     monkeypatch.setattr(statblk, "get_blocks", lambda: list(STUCK_DISKS))
     monkeypatch.setattr(statblk, "is_block_device", lambda p: True)

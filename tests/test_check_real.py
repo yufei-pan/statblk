@@ -706,14 +706,18 @@ def test_the_deadline_runs_on_the_monotonic_clock_and_a_start_is_compared_on_the
     _end_stopped_if_it_ran(sdb, False)
 
 
-def test_two_stuck_disks_do_not_add_up_the_refresh_ends_by_the_deadline_plus_one_timeout(monkeypatch, tmp_path, clock,
-                                                                                         end_stop):
+def test_two_stuck_disks_do_not_add_up_the_rows_end_by_the_deadline_plus_one_timeout_and_the_stop_waits_once(
+        monkeypatch, tmp_path, clock, end_stop):
     # sda hangs from 1000.0 and sdb from 1001.9 (it waited for a descriptor): both started by the deadline (1002.0),
-    # so each is waited for until its own start + 2, not one after the other. The refresh ends at 1003.9, within the
+    # so each is waited for until its own start + 2, not one after the other. The rows are read by 1003.9, within the
     # deadline plus one --timeout (1004.0); waiting a --timeout for each, one after the other, would end it at 1006.0.
+    # They are stuck (no signal reaches them: uninterruptible I/O), so the refresh's end stop then waits for them as long
+    # as it may, STOP_SMARTCTL_WAIT, once for both (the join of the second gets what is left: none), not once each: the
+    # refresh returns by the deadline plus one --timeout plus STOP_SMARTCTL_WAIT (1006.5), where a wait each would end it
+    # at 1008.9. The bound the code keeps is that sum, not the deadline plus one --timeout alone (README: the time bound).
     healthy = _linux(monkeypatch, tmp_path, "/dev/none")
-    sda = FakeCmdResult(alive=True, start_time=1000.0, clock=clock)
-    sdb = FakeCmdResult(alive=True, start_time=1001.9, clock=clock)
+    sda = FakeCmdResult(alive=True, start_time=1000.0, clock=clock, unkillable=True)
+    sdb = FakeCmdResult(alive=True, start_time=1001.9, clock=clock, unkillable=True)
 
     def run_command(command, *a, **k):
         if "smartctl" in command:
@@ -726,12 +730,15 @@ def test_two_stuck_disks_do_not_add_up_the_refresh_ends_by_the_deadline_plus_one
     rows = statblk.get_drives_info(output="NAME,SMART", timeout=2)
     assert {name: value for name, value in rows[1:]} == {"sda": "TIMEOUT", "sda1": "TIMEOUT", "sdb": "TIMEOUT",
                                                          "sdb1": "TIMEOUT"}
-    assert clock.now == pytest.approx(1003.9) and clock.now <= 1004.0
+    assert sda.first_stopped_join_at == pytest.approx(1003.9) and sda.first_stopped_join_at <= 1004.0  # the rows' end
     assert sda.join_timeouts == [2.0, 0.0] and sdb.join_timeouts == [0.0, pytest.approx(1.9)]
     assert end_stop == {"/dev/sda": False, "/dev/sdb": False}  # neither started after the deadline: it stopped neither
     assert sda.stop and sdb.stop  # the end of the refresh stops them, as they still run
-    _end_stopped_if_it_ran(sda, False)
-    _end_stopped_if_it_ran(sdb, False)
+    # and waits for them once: sda's join takes the whole wait, sdb's what is left, and neither ends
+    assert sda.stopped_joins == [pytest.approx(statblk.STOP_SMARTCTL_WAIT)] and sdb.stopped_joins == [0.0]
+    assert sda.is_alive() and sdb.is_alive()
+    assert clock.now == pytest.approx(1003.9 + statblk.STOP_SMARTCTL_WAIT) and clock.now <= 1004.0 + statblk.STOP_SMARTCTL_WAIT
+    assert set(statblk._STOPPED_SMARTCTL) == {os.path.realpath("/dev/sda"), os.path.realpath("/dev/sdb")}  # both recorded
 
 
 # The cut rule, one case per cell, through the real get_drives_info: a healthy host whose command --timeout stopped

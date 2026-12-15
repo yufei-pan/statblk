@@ -629,11 +629,9 @@ def test_stop_smartctl_records_the_disks_it_stopped_after_it_waited_for_them(mon
 def test_the_wait_for_the_stopped_smartctl_is_one_for_all_of_them(monkeypatch, clock):
     # A stuck one costs the refresh the whole STOP_SMARTCTL_WAIT; the next ones' joins get what is left of it, not
     # a wait of their own (many stuck disks must not add up).
-    class Stuck(FakeCmdResult):
-        def join(self, timeout=None):
-            self.stopped_joins.append(timeout)
-            clock.now += timeout  # a smartctl no signal reaches: the join runs its whole timeout
-    first, second = Stuck(alive=True, start_time=1000.0), Stuck(alive=True, start_time=1000.0)
+    # (a smartctl no signal reaches: a join of it runs its whole timeout, on the clock)
+    first = FakeCmdResult(alive=True, start_time=1000.0, clock=clock, unkillable=True)
+    second = FakeCmdResult(alive=True, start_time=1000.0, clock=clock, unkillable=True)
     statblk.stop_smartctl({"/dev/sda": first, "/dev/sdb": second})
     assert first.stopped_joins == [statblk.STOP_SMARTCTL_WAIT] and second.stopped_joins == [0.0]
     assert clock.now == pytest.approx(1000.0 + statblk.STOP_SMARTCTL_WAIT)

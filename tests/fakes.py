@@ -27,9 +27,12 @@ class FakeClock:
 class FakeCmdResult:
     """A multiCMD Task. alive=True: its thread is still running; join(timeout) then waits the whole timeout (on `clock`,
     when given) unless it ends within it: at `ends_at` on the clock it is not alive, with the stdout and returncode given.
-    Once stopped (Task.stop) a join ends it at once, as multiCMD's kill path does."""
+    Once stopped (Task.stop) a join ends it at once, the clock not moved, as multiCMD's kill path ends a command that can
+    be killed (milliseconds; the fake rounds them to none). unkillable: a command no signal reaches (uninterruptible I/O on
+    a dying disk): a join after the stop waits its whole timeout on `clock` and it stays alive, as multiCMD's kill path
+    (2.01 s) and its readers' join (1 s) outlast the wait of the refresh's end (statblk.STOP_SMARTCTL_WAIT, 2.5 s)."""
 
-    def __init__(self, stdout=None, returncode=0, alive=False, start_time=None, clock=None, ends_at=None):
+    def __init__(self, stdout=None, returncode=0, alive=False, start_time=None, clock=None, ends_at=None, unkillable=False):
         self.stdout = list(stdout or [])
         self.returncode = returncode
         self.join_timeouts = []
@@ -42,19 +45,29 @@ class FakeCmdResult:
         self.stop = False
         self.clock = clock
         self.ends_at = ends_at
-        # self.stop as it was at the first join (the one its row made)
+        self.unkillable = unkillable
+        # self.stop as it was at the first join, which is not always a row's: a row that is read joins first, one that
+        # is not read (-M, a -D pattern) is first joined by the end of the refresh, once stopped
         self.stop_at_join = None
         # the timeouts of the joins that came once it was stopped (not in join_timeouts): the end of a refresh waits for
         # the smartctl it stopped (statblk.stop_smartctl)
         self.stopped_joins = []
+        # the clock's time at the first of those joins, when `clock` is given: when the end of the refresh began its wait
+        self.first_stopped_join_at = None
 
     def join(self, timeout=None):
         if self.stop_at_join is None:
             self.stop_at_join = self.stop
         if self.stop:
-            # multiCMD ends a stopped command within milliseconds (its kill path), and it ends it as a command that
-            # never started: the clock does not move
             self.stopped_joins.append(timeout)
+            if self.clock is not None and self.first_stopped_join_at is None:
+                self.first_stopped_join_at = self.clock.now
+            if self.unkillable:
+                if self.clock is not None:
+                    self.clock.now += timeout
+                return
+            # multiCMD ends a stopped command that can be killed within milliseconds (its kill path), and it ends it as a
+            # command that never started: the clock does not move
             self.alive = False
             return
         self.join_timeouts.append(timeout)
