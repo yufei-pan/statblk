@@ -1098,23 +1098,36 @@ def filter_rows(rows, filter_patterns, invert_match):
 	pattern = compile_filter_pattern(filter_patterns)
 	return [rows[0]] + [row for row in rows[1:] if any(pattern.search(field) for field in row) != bool(invert_match)]
 
-# A smartctl still running when the refresh's deadline comes reads TIMEOUT only if it had run this share of --timeout
-# (see smartctl_cut), not all of it: the commands start one after another on threads, many after the deadline's clock
-# began. Measured 2026-12-14 in Docker (Python 3.6, 3.11 and 3.14; 24 to 600 disks; free descriptors) a command started
-# up to 0.24 s after start_smartctl returned, and a smartctl hung on every one of 100 disks (killable, 3.11) read TIMEOUT
-# on 84 to 87 of them with this share, as before the share (83 to 85), and on 3 with all of --timeout. With the default
-# 2 s, one that had run under 1.5 s (it started behind slow ones, for a free descriptor) reads UNKNOWN.
-SMARTCTL_RAN_SHARE = 0.75
+# Each smartctl is waited for by its own --timeout, from when it started (Task.start_time), not by the refresh's one
+# deadline alone: a start waits for a free file descriptor since multiCMD 1.81 (many disks, a low `ulimit -n`), so one
+# can start late and be healthy. The deadline stays so that stuck ones do not add up (one in D-state cannot be killed,
+# so waiting its --timeout for each would): the longest a refresh waits is the deadline plus one --timeout, and only
+# where starts came late. A smartctl that had not started by the deadline is stopped and reads UNKNOWN.
+def smartctl_cell(task, timeout, deadline_wall):
+	"""SMART value of a disk, once its smartctl was joined until the refresh's deadline. One still running that started
+	by deadline_wall (a time.time() value) is waited for until start_time + timeout, as long as multiCMD lets it run;
+	then it reads its answer, or TIMEOUT: still running, or stopped by multiCMD at --timeout (return code 124; a verdict
+	printed before is kept). One that had not started by then (Task.start_time None, or later; stop_late_smartctl
+	has stopped it) reads UNKNOWN: nobody could tell. timeout: the seconds the refresh was given (not 0: no deadline
+	came)."""
+	if task.thread.is_alive():
+		started = task.start_time
+		if started is None or started > deadline_wall:
+			return 'UNKNOWN'
+		task.thread.join(max(0.0, started + timeout - time.time()))
+		if task.thread.is_alive():
+			return 'TIMEOUT'
+	# it ended: it may have answered with no verdict (RAID HBA, unsupported device)
+	return parse_smart_health(task.stdout) or ('TIMEOUT' if task.returncode == TIMEOUT_RETURNCODE else 'UNKNOWN')
 
-def smartctl_cut(task, timeout):
-	"""SMART value of a smartctl that was still running when the refresh's deadline came: TIMEOUT when it had run for
-	SMARTCTL_RAN_SHARE of --timeout, so the disk was given its time and did not answer; UNKNOWN when it started later,
-	or never did (a start waits for a free file descriptor since multiCMD 1.81: Task.start_time is None until then),
-	so nobody could tell. timeout: the seconds the refresh was given (not 0: no deadline came)."""
-	started = task.start_time
-	if started is not None and time.time() - started >= timeout * SMARTCTL_RAN_SHARE:
-		return 'TIMEOUT'
-	return 'UNKNOWN'
+def stop_late_smartctl(smart_infos, deadline_wall):
+	"""Stop each smartctl of smart_infos that had not started by deadline_wall (a time.time() value): a start still
+	waiting for a file descriptor is skipped, one that started since is killed. Left alone, a queued start of one refresh
+	starts later beside the next refresh's own smartctl on the disk in watch mode (find_stuck_smartctl sees only
+	running processes), and a dying disk can get two."""
+	for task in smart_infos.values():
+		if task is not None and (task.start_time is None or task.start_time > deadline_wall):
+			task.stop = True
 
 def start_smartctl(block_devices, timeout):
 	"""Start `smartctl -n standby -H` on the disk of each of block_devices that has SMART, every one in one multiCMD call
@@ -1176,19 +1189,26 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 	block_devices = get_blocks()
 	for stale_device in [k for k in tptDict if k not in block_devices]:
 		del tptDict[stale_device]
+	# lsblk starts before the smartctl commands: their starts wait for a free file descriptor, in line, and one queued
+	# behind hundreds of them could miss the deadline and leave FSTYPE, UUID, LABEL, MODEL and SERIAL blank. It needs
+	# no sudo and runs on a thread of its own, so the sign-in in start_smartctl (the deadline is placed after it) does
+	# not hold it.
+	if (not IS_DARWIN) and LSBLK_FIELDS.intersection(collect_fields):
+		lsblk_cmd = 'lsblk -b -n -p -o NAME,SIZE,FSTYPE,UUID,LABEL,MODEL,SERIAL -P'
+		lsblk_result = multiCMD.run_command(lsblk_cmd, timeout=timeout, quiet=True, wait_for_return=False, return_object=True,
+			use_sudo=False)
 	smart_infos = start_smartctl(block_devices, timeout) if 'SMART' in output_fields_set and SMARTCTL_PATH else {}
 	smart_status = {}
 	# One deadline for the whole refresh: a smartctl stuck in D-state on a dying
 	# disk can't be killed, so waiting `timeout` per partition would add up. It starts
 	# once sudo has signed in (start_smartctl), so a password prompt takes none of it.
+	# deadline_wall: the same moment on the clock of Task.start_time (see smartctl_cell).
 	deadline = time.monotonic() + timeout if timeout else None
+	deadline_wall = time.time() + timeout if timeout else None
+	late_stopped = False
 	macos_info = {}
 	if IS_DARWIN and {'SIZE','FSTYPE','UUID','LABEL','MODEL','SERIAL','DISCARD'}.intersection(collect_fields):
 		macos_info = get_macos_diskutil_info(timeout=timeout, unanswered=unanswered)
-	if (not IS_DARWIN) and LSBLK_FIELDS.intersection(collect_fields):
-		lsblk_cmd = 'lsblk -b -n -p -o NAME,SIZE,FSTYPE,UUID,LABEL,MODEL,SERIAL -P'
-		lsblk_result = multiCMD.run_command(lsblk_cmd, timeout=timeout, quiet=True, wait_for_return=False, return_object=True,
-			use_sudo=False)
 	for block_device in block_devices:
 		if block_device not in tptDict:
 			if IS_DARWIN:
@@ -1279,15 +1299,15 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 			if parent_name in smart_infos:
 				if parent_name not in smart_status:
 					smart_info_obj = smart_infos[parent_name]
-					if smart_info_obj is not None:
-						smart_info_obj.thread.join(_remaining(deadline))
 					if smart_info_obj is None:
 						smart_status[parent_name] = 'TIMEOUT'  # an earlier smartctl is stuck on this disk
-					elif smart_info_obj.thread.is_alive():
-						smart_status[parent_name] = smartctl_cut(smart_info_obj, timeout)
 					else:
-						# smartctl answered but gave no verdict (RAID HBA, unsupported device).
-						smart_status[parent_name] = parse_smart_health(smart_info_obj.stdout) or 'UNKNOWN'
+						smart_info_obj.thread.join(_remaining(deadline))
+						if not late_stopped and smart_info_obj.thread.is_alive():
+							# the deadline has come: no start still waiting for a descriptor goes on (any disk's)
+							stop_late_smartctl(smart_infos, deadline_wall)
+							late_stopped = True
+						smart_status[parent_name] = smartctl_cell(smart_info_obj, timeout, deadline_wall)
 				device_properties['SMART'] = smart_status[parent_name]
 			elif 'SMART' in output_fields_set and not SMARTCTL_PATH and has_smart(parent_name):
 				device_properties['SMART'] = 'NO SMARTCTL'
@@ -1355,6 +1375,9 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 				continue
 			device_properties['SIZE'] = '' if size_bytes is None else format_size(size_bytes, print_bytes, use_1024)
 			output_list.append([device_properties[output_field] for output_field in output_fields])
+	if deadline_wall is not None:
+		# a smartctl whose row was not read (a filtered-out or unmounted disk) and whose start still waits
+		stop_late_smartctl(smart_infos, deadline_wall)
 	if filter_patterns and not match_devname_only:
 		output_list = filter_rows(output_list, filter_patterns, invert_match)
 	elif invert_match and not filter_patterns:

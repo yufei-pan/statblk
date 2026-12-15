@@ -173,7 +173,7 @@ Uses `diskutil` and `mount`, found in `/usr/sbin` and `/sbin` too when `PATH` la
 
 ## Upgrading to 1.69 from 1.68
 
-- The embedded multiCMD is now 1.83. With more disks than the open-file limit lets smartctl run for at once (about 200 at the usual `ulimit -n` of 1,024), 1.68 read `UNKNOWN` for the rest (`--check` exited 3); now each runs as others end. One still running when `--timeout` ends reads `UNKNOWN` (`--check` exits 3) if it started late, and `TIMEOUT` (exit 1) only if it had run for three quarters of `--timeout`, as a stuck smartctl has: raise `-t` or `ulimit -n` there.
+- The embedded multiCMD is now 1.83. With more disks than the open-file limit lets smartctl run for at once (about 200 at the usual `ulimit -n` of 1,024), 1.68 read `UNKNOWN` for the rest (`--check` exited 3); now each runs as others end, and one that started late gets its own `--timeout` from its start (a refresh can take up to one `--timeout` longer, only where starts came late). One still waiting to start when the refresh's deadline comes reads `UNKNOWN` (`--check` exits 3); one that ran its `--timeout` without answering reads `TIMEOUT` (exit 1), as a stuck smartctl does, whether it was stopped or still running: raise `-t` or `ulimit -n` for many disks. On a glibc Python before 3.14 without `_ctypes` multiCMD's starts do not wait (its own limit, since 1.81), so there it is as in 1.68.
 
 ## Upgrading to 1.68 from 1.67
 

@@ -5,7 +5,6 @@ exit and the rows."""
 import errno
 import json
 import os
-import time
 
 import pytest
 
@@ -38,7 +37,8 @@ def _no_value(columns="FSUSE% or SMART"):
 
 def _run_tables(monkeypatch, capsys, argv, run_command, usage=(1000, 350, 650)):
     """main() with `argv`; return (exit, the tables printed, stdout, stderr). usage is what each mount's statvfs
-    answers (total, used, avail: 35% used), or an exception that the real get_statvfs_use_size meets."""
+    answers (total, used, avail: 35% used), or an exception that the real get_statvfs_use_size meets, or a function
+    that replaces get_statvfs_use_size."""
     tables = []
     monkeypatch.setattr(statblk.multiCMD, "run_command", run_command)
     monkeypatch.setattr(statblk.multiCMD, "set_sudo", lambda x: None)
@@ -50,6 +50,8 @@ def _run_tables(monkeypatch, capsys, argv, run_command, usage=(1000, 350, 650)):
             raise usage
 
         monkeypatch.setattr(statblk.os, "statvfs", failing)
+    elif callable(usage):
+        monkeypatch.setattr(statblk, "get_statvfs_use_size", usage)
     else:
         monkeypatch.setattr(statblk, "get_statvfs_use_size", lambda mp, *a, **k: usage)
     monkeypatch.setattr(statblk.sys, "argv", ["statblk"] + argv)
@@ -493,39 +495,127 @@ def test_linux_watch_keeps_an_idle_devices_failed_mount_after_the_first_refresh(
     assert ["sda1", cell] in tables[0] and tables[1][1:] == [["sda1", cell]]
 
 
-# A smartctl still running when the refresh's deadline comes (FakeCmdResult(alive=True): its join returns at once, as a
-# thread that is still running does at the deadline). It reads TIMEOUT, a problem (exit 1), only after it ran most of
-# --timeout (SMARTCTL_RAN_SHARE); one that started later (1.69: behind others, for a free file descriptor) or never
-# started could not tell: UNKNOWN, exit 3. 1.69 read all of them TIMEOUT. Timeout 2 s: the share is 1.5 s.
-RUNNING_AT_THE_DEADLINE = [
-    pytest.param(3600, "TIMEOUT", 1, id="ran far past --timeout (stuck)"),
-    pytest.param(2.0, "TIMEOUT", 1, id="ran its --timeout"),
-    pytest.param(1.7, "TIMEOUT", 1, id="ran most of it"),
-    pytest.param(1.0, "UNKNOWN", 3, id="started late, ran half"),
-    pytest.param(0.4, "UNKNOWN", 3, id="started late, ran a fifth"),
-    pytest.param(0.0, "UNKNOWN", 3, id="had just started"),
-    pytest.param(None, "UNKNOWN", 3, id="never started"),
+# Each outcome of sdb's smartctl at the refresh's deadline, forced on the fake clock (FakeClock: 1000.0 at the start, so
+# with --timeout 2 the deadline is at 1002.0, and it moves only as a join of a task still running waits, or as the
+# `lag` the mount's statvfs takes: the loop that reads the rows can run past the deadline). A smartctl that started by
+# the deadline is waited for until its own start_time + 2: it reads its answer, or TIMEOUT (still running then, or
+# stopped by multiCMD at --timeout, return code 124; a verdict printed before is kept). One that had not started by
+# the deadline (start_time None, or after 1002.0) is stopped and reads UNKNOWN. 1.68 read every one still running at
+# the deadline TIMEOUT, and one multiCMD had stopped (124) UNKNOWN or TIMEOUT by whether its thread had ended yet.
+PASSED = ["SMART overall-health self-assessment test result: PASSED"]
+FAILED_VERDICT = ["SMART overall-health self-assessment test result: FAILED!"]
+AT_THE_DEADLINE = [
+    # (what sdb's smartctl is, lag, its SMART cell, --check's exit, whether it was stopped)
+    pytest.param(dict(stdout=PASSED, start_time=1000.0), 0, "OK", 0, False, id="answered"),
+    pytest.param(dict(alive=True, start_time=1000.0), 0, "TIMEOUT", 1, False, id="ran its timeout, still running"),
+    pytest.param(dict(alive=True, start_time=900.0), 0, "TIMEOUT", 1, False, id="stuck long ago, still running"),
+    pytest.param(dict(alive=True, start_time=1001.5), 0, "TIMEOUT", 1, False, id="started late, ran its timeout, still running"),
+    pytest.param(dict(alive=True, start_time=1001.5, ends_at=1003.0, stdout=PASSED), 0, "OK", 0, False,
+                 id="started late, answered within its own timeout"),
+    pytest.param(dict(alive=True, start_time=1001.5, ends_at=1003.2, stdout=PASSED), 3, "OK", 0, False,
+                 id="started late, rows read 1 s past the deadline, answered within its own timeout"),
+    pytest.param(dict(alive=True, start_time=1001.5), 3, "TIMEOUT", 1, False,
+                 id="started late, rows read 1 s past the deadline, ran its timeout"),
+    pytest.param(dict(returncode=CUT, start_time=1000.0), 0, "TIMEOUT", 1, False, id="stopped by --timeout (124)"),
+    pytest.param(dict(returncode=CUT, start_time=1000.0, stdout=PASSED), 0, "OK", 0, False,
+                 id="verdict printed, then stopped (124)"),
+    pytest.param(dict(returncode=CUT, start_time=1000.0, stdout=FAILED_VERDICT), 0, "FAILED!", 1, False,
+                 id="failing verdict printed, then stopped (124)"),
+    pytest.param(dict(alive=True, start_time=None), 0, "UNKNOWN", 3, True, id="never started"),
+    pytest.param(dict(alive=True, start_time=None), 3, "UNKNOWN", 3, True, id="never started, rows read 1 s past the deadline"),
+    pytest.param(dict(alive=True, start_time=1002.5), 3, "UNKNOWN", 3, True, id="started after the deadline"),
 ]
 
 
-def _running_at_the_deadline(monkeypatch, tmp_path, ran):
-    """_linux, with sdb's smartctl still running at the deadline after `ran` seconds (None: it never started)."""
+def _at_the_deadline(monkeypatch, tmp_path, clock, task, lag):
+    """_linux, with sdb's smartctl as FakeCmdResult(**task) on the clock, and the sda1 mount's statvfs taking `lag`
+    seconds on it: (run_command, the statvfs fake, sdb's smartctl)."""
     healthy = _linux(monkeypatch, tmp_path, "/dev/none")
+    sdb = FakeCmdResult(clock=clock, **task)
 
     def run_command(command, *a, **k):
         if "smartctl" in command and command.endswith(" /dev/sdb"):
-            return FakeCmdResult([], returncode=None, alive=True, start_time=None if ran is None else time.time() - ran)
+            return sdb
         return healthy(command, *a, **k)
-    return run_command
+
+    def statvfs(mountpoint, *a, **k):
+        clock.now += lag
+        return 1000, 350, 650
+    return run_command, statvfs, sdb
 
 
-@pytest.mark.parametrize("ran, smart, exit_status", RUNNING_AT_THE_DEADLINE)
-def test_linux_smartctl_running_at_the_deadline_is_timeout_only_when_it_ran_its_timeout(monkeypatch, capsys, tmp_path,
-                                                                                      ran, smart, exit_status):
-    run = _running_at_the_deadline(monkeypatch, tmp_path, ran)
-    assert _run(monkeypatch, capsys, ["--check", "-t", "2"], run) == (exit_status, ["sdb", "sdb1"], "T\n", "")
+@pytest.mark.parametrize("task, lag, cell, exit_status, stopped", AT_THE_DEADLINE)
+def test_check_linux_smartctl_at_the_deadline(monkeypatch, capsys, tmp_path, clock, task, lag, cell, exit_status,
+                                              stopped):
+    run, statvfs, sdb = _at_the_deadline(monkeypatch, tmp_path, clock, task, lag)
+    expected = (exit_status, ["sdb", "sdb1"], "T\n", "") if exit_status else (0, [], "", "")
+    assert _run(monkeypatch, capsys, ["--check", "-t", "2"], run, usage=statvfs) == expected
+    assert sdb.stop is stopped
+
+
+@pytest.mark.parametrize("task, lag, cell, exit_status, stopped", AT_THE_DEADLINE)
+def test_get_drives_info_linux_smartctl_at_the_deadline(monkeypatch, tmp_path, clock, task, lag, cell, exit_status,
+                                                        stopped):
+    run, statvfs, sdb = _at_the_deadline(monkeypatch, tmp_path, clock, task, lag)
+    monkeypatch.setattr(statblk.multiCMD, "run_command", run)
+    monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
+    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than: set())
+    monkeypatch.setattr(statblk, "get_statvfs_use_size", statvfs)
     rows = statblk.get_drives_info(output="NAME,SMART", timeout=2)
-    assert {name: cell for name, cell in rows[1:]} == {"sda": "OK", "sda1": "OK", "sdb": smart, "sdb1": smart}
+    assert {name: value for name, value in rows[1:]} == {"sda": "OK", "sda1": "OK", "sdb": cell, "sdb1": cell}
+    assert sdb.stop is stopped
+
+
+def test_get_drives_info_waits_for_a_smartctl_that_started_in_time_until_its_own_timeout(monkeypatch, tmp_path, clock):
+    # sdb started at 1001.9, 0.1 s before the deadline: waited for until 1003.9, not 1002.0; the second join is the rest
+    run, statvfs, sdb = _at_the_deadline(monkeypatch, tmp_path, clock, dict(alive=True, start_time=1001.9), 0)
+    monkeypatch.setattr(statblk.multiCMD, "run_command", run)
+    monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
+    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than: set())
+    monkeypatch.setattr(statblk, "get_statvfs_use_size", statvfs)
+    statblk.get_drives_info(output="NAME,SMART", timeout=2)
+    assert sdb.join_timeouts == [2.0, pytest.approx(1.9)] and clock.now == pytest.approx(1003.9)
+
+
+def test_smartctl_not_started_by_the_deadline_is_stopped_for_every_disk_at_the_deadline(monkeypatch, tmp_path, clock):
+    # sda hangs (started in time) and sdb waits for a descriptor: when sda's wait ends at the deadline, sdb's start
+    # is stopped, before sdb's own row is read (its join sees it stopped), not at the end of the refresh.
+    healthy = _linux(monkeypatch, tmp_path, "/dev/none")
+    sda = FakeCmdResult(alive=True, start_time=1000.0, clock=clock)
+    sdb = FakeCmdResult(alive=True, start_time=None, clock=clock)
+
+    def run_command(command, *a, **k):
+        if "smartctl" in command:
+            return sda if command.endswith(" /dev/sda") else sdb
+        return healthy(command, *a, **k)
+    monkeypatch.setattr(statblk.multiCMD, "run_command", run_command)
+    monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
+    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than: set())
+    monkeypatch.setattr(statblk, "get_statvfs_use_size", lambda mp, *a, **k: (1000, 350, 650))
+    rows = statblk.get_drives_info(output="NAME,SMART", timeout=2)
+    assert {name: value for name, value in rows[1:]} == {"sda": "TIMEOUT", "sda1": "TIMEOUT", "sdb": "UNKNOWN",
+                                                         "sdb1": "UNKNOWN"}
+    assert not sda.stop and sdb.stop and sdb.stop_at_join is True
+
+
+def test_smartctl_of_a_disk_whose_row_is_not_read_is_stopped_when_it_had_not_started(monkeypatch, tmp_path, clock):
+    # -m (mounted only) leaves out unmounted sdb: nobody joins its smartctl, and a start that still waits when the
+    # refresh ends would start beside the next refresh's own in watch mode. sda's answered, so no wait timed out.
+    healthy = _linux(monkeypatch, tmp_path, "/dev/none")
+    queued = FakeCmdResult(alive=True, start_time=None, clock=clock)
+    running = FakeCmdResult(PASSED, start_time=1000.0, clock=clock)
+
+    def run_command(command, *a, **k):
+        if "smartctl" in command:
+            return queued if command.endswith(" /dev/sdb") else running
+        return healthy(command, *a, **k)
+    monkeypatch.setattr(statblk.multiCMD, "run_command", run_command)
+    monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
+    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than: set())
+    monkeypatch.setattr(statblk, "get_statvfs_use_size", lambda mp, *a, **k: (1000, 350, 650))
+    rows = statblk.get_drives_info(output="NAME,SMART", mounted_only=True, timeout=2)
+    assert [row[0] for row in rows[1:]] == ["sda1"]
+    assert queued.stop and not running.stop and queued.join_timeouts == []
 
 
 # The cut rule, one case per cell, through the real get_drives_info: a healthy host whose command --timeout stopped

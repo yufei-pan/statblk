@@ -1,8 +1,31 @@
 import os
+import time as real_time
+
+
+class FakeClock:
+    """statblk.time with a clock the test moves: time() and monotonic() read .now (start it where the test likes: a
+    FakeCmdResult's start_time is on this clock), and a join of a FakeCmdResult that is still running moves it on, as
+    waiting would. What the outcome of a smartctl at the deadline depends on is then set, never measured. Anything
+    else (sleep, clock_gettime) is the real time module's."""
+
+    def __init__(self, now=1000.0):
+        self.now = now
+
+    def time(self):
+        return self.now
+
+    def monotonic(self):
+        return self.now
+
+    def __getattr__(self, name):
+        return getattr(real_time, name)
 
 
 class FakeCmdResult:
-    def __init__(self, stdout=None, returncode=0, alive=False, start_time=None):
+    """A multiCMD Task. alive=True: its thread is still running; join(timeout) then waits the whole timeout (on `clock`,
+    when given) unless it ends within it: at `ends_at` on the clock it is not alive, with the stdout and returncode given."""
+
+    def __init__(self, stdout=None, returncode=0, alive=False, start_time=None, clock=None, ends_at=None):
         self.stdout = list(stdout or [])
         self.returncode = returncode
         self.join_timeouts = []
@@ -11,9 +34,23 @@ class FakeCmdResult:
         # multiCMD's Task.start_time: time.time() when the command started, None until then (a start that waits for
         # a free file descriptor, multiCMD 1.81 and later). Matters only to a command still running at the deadline.
         self.start_time = start_time
+        # Task.stop: set to stop the command, or keep it from starting
+        self.stop = False
+        self.clock = clock
+        self.ends_at = ends_at
+        # self.stop as it was when join was last called
+        self.stop_at_join = None
 
     def join(self, timeout=None):
         self.join_timeouts.append(timeout)
+        self.stop_at_join = self.stop
+        if self.clock is not None and self.alive:
+            now = self.clock.now
+            if self.ends_at is not None and self.ends_at <= now + timeout:
+                self.clock.now = max(now, self.ends_at)
+                self.alive = False
+            else:
+                self.clock.now = now + timeout
 
     def is_alive(self):
         return self.alive

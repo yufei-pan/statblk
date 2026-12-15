@@ -24,6 +24,16 @@ def _smartctl_call_through_a_faked_run_command(monkeypatch):
     monkeypatch.setattr(statblk.multiCMD, "run_commands", run_commands)
 
 
+@pytest.fixture
+def clock(monkeypatch):
+    """statblk's clock, as a FakeClock the test moves (see fakes.py): 1000.0 at the start."""
+    import statblk
+    from fakes import FakeClock
+    fake = FakeClock()
+    monkeypatch.setattr(statblk, "time", fake)
+    return fake
+
+
 def pytest_configure(config):
     config.addinivalue_line("markers", "live: soft smoke against real host")
     config.addinivalue_line("markers", "live_strict: strict df/lsblk comparisons")
