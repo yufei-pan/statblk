@@ -80,7 +80,24 @@ def test_age_comes_from_boot_clock_not_proc_uptime(tmp_path):
     assert statblk.find_stuck_smartctl(2, proc=str(tmp_path)) == {"/dev/sda"}
 
 
-def test_unreadable_or_vanished_pid_is_skipped(tmp_path):
+def _list_in_order(monkeypatch, proc, descending):
+    """os.listdir(proc) answers its names in ascending or descending order: the kernel's /proc does not sort them, and a
+    file system's order is its own, so a test that wants a scan to meet one entry before another sets it."""
+    real_listdir = os.listdir
+
+    def listdir(path):
+        names = real_listdir(path)
+        return sorted(names, reverse=descending) if str(path) == str(proc) else names
+    monkeypatch.setattr(statblk.os, "listdir", listdir)
+
+
+# both orders: a scan that stopped at the first entry it could not use would pass with the one healthy process first
+BOTH_ORDERS = pytest.mark.parametrize("descending", [False, True], ids=["41 first", "41 last"])
+
+
+@BOTH_ORDERS
+def test_unreadable_or_vanished_pid_is_skipped(tmp_path, monkeypatch, descending):
+    _list_in_order(monkeypatch, tmp_path, descending)
     make_proc_process(tmp_path, 41, ["smartctl", "-H", "/dev/sda"], age=30)
     (tmp_path / "42").mkdir()  # exited between listdir and read: no files
     make_proc_process(tmp_path, 43, ["smartctl", "-H", "/dev/sdb"], age=30)
@@ -144,9 +161,12 @@ def test_a_listing_that_fails_is_a_scan_that_could_not_look(tmp_path, monkeypatc
     assert found == set() and [e.errno for e in unreadable] == [err]
 
 
+@BOTH_ORDERS
 @pytest.mark.parametrize("where", ["stat", "cmdline"])
 @pytest.mark.parametrize("err", COULD_NOT_LOOK, ids=errno.errorcode.get)
-def test_a_read_that_fails_is_a_scan_that_could_not_look_and_keeps_what_it_found(tmp_path, monkeypatch, err, where):
+def test_a_read_that_fails_is_a_scan_that_could_not_look_and_keeps_what_it_found(tmp_path, monkeypatch, err, where,
+                                                                                descending):
+    _list_in_order(monkeypatch, tmp_path, descending)
     make_proc_process(tmp_path, 41, ["smartctl", "-H", "/dev/sda"], age=30)
     make_proc_process(tmp_path, 42, ["smartctl", "-H", "/dev/sdb"], age=30)
     _fail_reads(monkeypatch, "/42/" + where, err)
@@ -154,9 +174,11 @@ def test_a_read_that_fails_is_a_scan_that_could_not_look_and_keeps_what_it_found
     assert found == {"/dev/sda"} and [e.errno for e in unreadable] == [err]
 
 
+@BOTH_ORDERS
 @pytest.mark.parametrize("where", ["stat", "cmdline"])
 @pytest.mark.parametrize("err", NOTHING_TO_SEE, ids=errno.errorcode.get)
-def test_a_process_that_is_gone_or_hidden_is_not_a_scan_that_could_not_look(tmp_path, monkeypatch, err, where):
+def test_a_process_that_is_gone_or_hidden_is_not_a_scan_that_could_not_look(tmp_path, monkeypatch, err, where, descending):
+    _list_in_order(monkeypatch, tmp_path, descending)
     make_proc_process(tmp_path, 41, ["smartctl", "-H", "/dev/sda"], age=30)
     make_proc_process(tmp_path, 42, ["smartctl", "-H", "/dev/sdb"], age=30)
     _fail_reads(monkeypatch, "/42/" + where, err)
@@ -231,29 +253,35 @@ def test_a_young_smartctl_is_found_at_age_zero_under_sudo_or_not(tmp_path):
     assert statblk.find_stuck_smartctl(2, proc=str(tmp_path)) == set()
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads the kernel's /proc")
+@pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="reads the kernel's /proc")
 def test_the_real_proc_shows_a_smartctl_whoever_started_it(tmp_path, monkeypatch):
     # With the kernel's own /proc (its stat layout, a real boot clock): a smartctl that is a child of this process, one
     # that is a shell's child (as sudo's, under --sudo), and one whose parent has gone (what is left once sudo is
-    # killed) are all found at age 0.
+    # killed) are all found at age 0. The disks are ones no host has, with this process's id in the name, and the three
+    # are the exact set found under those names: the scan looks at every process, so another run's smartctl on /dev/null
+    # (the same name on every host) would be found whether or not this run's were.
     monkeypatch.setattr(statblk, "_boot_seconds", REAL_BOOT_SECONDS)
+    prefix = "/dev/statblktest%d-" % os.getpid()
+    wanted = {prefix + "child", prefix + "grandchild", prefix + "orphan"}
     script = tmp_path / "smartctl"
     script.write_text("#!/bin/sh\nsleep 30\n")
     script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     child = grandchild = orphan = None
     try:
-        child = subprocess.Popen([str(script), "-H", "/dev/null"], start_new_session=True)
+        child = subprocess.Popen([str(script), "-H", prefix + "child"], start_new_session=True)
         # `; true`: the shell starts the smartctl as its own child, and does not replace itself with it
-        grandchild = subprocess.Popen(["/bin/sh", "-c", '"$0" -H /dev/zero; true', str(script)], start_new_session=True)
+        grandchild = subprocess.Popen(["/bin/sh", "-c", '"$0" -H "$1"; true', str(script), prefix + "grandchild"],
+                                      start_new_session=True)
         # the shell leaves at once: the smartctl it started in the background is an orphan
-        orphan = subprocess.Popen(["/bin/sh", "-c", '"$0" -H /dev/full & exit 0', str(script)], start_new_session=True)
+        orphan = subprocess.Popen(["/bin/sh", "-c", '"$0" -H "$1" & exit 0', str(script), prefix + "orphan"],
+                                  start_new_session=True)
         orphan.wait()  # its shell is gone before the scan looks, so the smartctl has no parent to find it by
-        for _ in range(200):  # up to 10 s for the three to start
-            found = statblk.find_stuck_smartctl(0)
-            if {"/dev/null", "/dev/zero", "/dev/full"} <= found:
+        for _ in range(200):  # up to 200 scans of /proc, 0.05 s apart, for the three to start (10 s, and the scans' own time)
+            found = {disk for disk in statblk.find_stuck_smartctl(0) if disk.startswith(prefix)}
+            if found == wanted:
                 break
             time.sleep(0.05)
-        assert {"/dev/null", "/dev/zero", "/dev/full"} <= found
+        assert found == wanted
     finally:
         for process in (child, grandchild, orphan):  # each leads its own process group, with what it started
             if process is None:
