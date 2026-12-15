@@ -253,10 +253,11 @@ def _signals_reach_sudo_only(proc, pgid, sig):
 @pytest.mark.parametrize("signals", [_signals_reach_nothing, _signals_reach_sudo_only],
                          ids=["no signal reaches it", "sudo is killed and leaves it an orphan"])
 def test_a_stuck_smartctl_under_sudo_gets_no_new_one(monkeypatch, tmp_path, signals):
-    # `-w 1 -t 3 --sudo` on three disks whose smartctl never answers and cannot be stopped. First two refreshes with -M,
+    # `-w -t 3 --sudo` on three disks whose smartctl never answers and cannot be stopped. First two refreshes with -M,
     # where no disk is mounted: no row, so no smartctl and no sudo at all (1.70 started one each a refresh, and 1.71
     # stopped them at the end and waited 2.5 s). Then two refreshes that show the rows: the first starts one each and
-    # reads TIMEOUT after its 3 s; the next, 1 s later as -w 1 makes it, finds each older than --timeout, under sudo or
+    # reads TIMEOUT after its 3 s; the next, once each is older than --timeout (with `-w 1` a second later, where sudo
+    # starts smartctl within that second: polled here, as at 1/32 of a CPU it took longer), finds them, under sudo or
     # orphaned, and starts none: TIMEOUT at once. One smartctl per disk over the run.
     log, sudo_log = tmp_path / "log", tmp_path / "sudo.log"
     bin_dir = tmp_path / "bin"
@@ -283,7 +284,12 @@ def test_a_stuck_smartctl_under_sudo_gets_no_new_one(monkeypatch, tmp_path, sign
             assert statblk.get_drives_info(output="NAME,SMART", mounted_only=True, timeout=3)[1:] == []
         assert not log.exists() and not sudo_log.exists()  # no smartctl, no sudo (not even `sudo -v`)
         rows.append(statblk.get_drives_info(output="NAME,SMART", timeout=3))
-        time.sleep(1)  # -w 1
+        for _ in range(600):  # up to 30 s, polled
+            old = set(STUCK_DISKS) <= statblk.find_stuck_smartctl(3)
+            if old:
+                break
+            time.sleep(0.05)
+        assert old, "the stand-ins were not all running and older than --timeout within 30 s: this run proves nothing"
         rows.append(statblk.get_drives_info(output="NAME,SMART", timeout=3))
         started = [line.split() for line in log.read_text().splitlines()]
         assert sorted(disk for disk, pid in started) == STUCK_DISKS  # one each, over the four refreshes
