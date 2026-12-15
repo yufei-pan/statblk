@@ -3,19 +3,22 @@ import time as real_time
 
 
 class FakeClock:
-    """statblk.time with a clock the test moves: time() and monotonic() read .now (start it where the test likes: a
-    FakeCmdResult's start_time is on this clock), and a join of a FakeCmdResult that is still running moves it on, as
-    waiting would. What the outcome of a smartctl at the deadline depends on is then set, never measured. Anything
-    else (sleep, clock_gettime) is the real time module's."""
+    """statblk.time with a clock the test moves: .now is the wall clock, time() (start it where the test likes: a
+    FakeCmdResult's start_time is on it), and monotonic() is the same moment on a clock of its own, `monotonic_offset`
+    seconds from it, as on a real host (the wall clock counts from 1970, the monotonic one from the boot). Both move
+    together, and a join of a FakeCmdResult that is still running moves them on, as waiting would. What the outcome of
+    a smartctl at the deadline depends on is then set, never measured, and a time() read where monotonic() was meant
+    (or the other way) gives a time that is 600 s off. Anything else (sleep, clock_gettime) is the real time module's."""
 
-    def __init__(self, now=1000.0):
+    def __init__(self, now=1000.0, monotonic_offset=-600.0):
         self.now = now
+        self.monotonic_offset = monotonic_offset
 
     def time(self):
         return self.now
 
     def monotonic(self):
-        return self.now
+        return self.now + self.monotonic_offset
 
     def __getattr__(self, name):
         return getattr(real_time, name)

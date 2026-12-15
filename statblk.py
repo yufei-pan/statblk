@@ -285,7 +285,7 @@ _DQ5EC!#DHDFgXGdk4g3ei5Yk;+MP2r$Lpa#>GXh>+jke%68<WFq-bK\%Z*DgUVS1d7M:9eR4O5#4ue(
 NXT&!]Z]mq\T!A+?GXBX'(fXM\_\g!)[d8FY\2(Q_dcVEpMFaP&19N)(:6.2;a\:o.DL'''
 	exec(zlib.decompress(base64.a85decode(_SRC_B85)).decode("utf-8"), multiCMD.__dict__)
 
-version = '1.69'
+version = '1.70'
 VERSION = version
 __version__ = version
 COMMIT_DATE = '2026-12-14'
@@ -1121,12 +1121,12 @@ def smartctl_cell(task, timeout, deadline_wall):
 	return parse_smart_health(task.stdout) or ('TIMEOUT' if task.returncode == TIMEOUT_RETURNCODE else 'UNKNOWN')
 
 def stop_late_smartctl(smart_infos, deadline_wall):
-	"""Stop each smartctl of smart_infos that had not started by deadline_wall (a time.time() value): a start still
-	waiting for a file descriptor is skipped, one that started since is killed. Left alone, a queued start of one refresh
-	starts later beside the next refresh's own smartctl on the disk in watch mode (find_stuck_smartctl sees only
-	running processes), and a dying disk can get two."""
+	"""Stop each smartctl of smart_infos that had not started by deadline_wall (a time.time() value; None: no deadline,
+	-t 0, so only a start that has not started at all): a start still waiting for a file descriptor is skipped, one that
+	started since is killed. Left alone, a queued start of one refresh starts later beside the next refresh's own
+	smartctl on the disk in watch mode (find_stuck_smartctl sees only running processes), and a dying disk can get two."""
 	for task in smart_infos.values():
-		if task is not None and (task.start_time is None or task.start_time > deadline_wall):
+		if task is not None and (task.start_time is None or (deadline_wall is not None and task.start_time > deadline_wall)):
 			task.stop = True
 
 def start_smartctl(block_devices, timeout):
@@ -1375,9 +1375,8 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 				continue
 			device_properties['SIZE'] = '' if size_bytes is None else format_size(size_bytes, print_bytes, use_1024)
 			output_list.append([device_properties[output_field] for output_field in output_fields])
-	if deadline_wall is not None:
-		# a smartctl whose row was not read (a filtered-out or unmounted disk) and whose start still waits
-		stop_late_smartctl(smart_infos, deadline_wall)
+	# every refresh, -t 0 too: a smartctl whose row was not read (a filtered-out or unmounted disk) and whose start still waits
+	stop_late_smartctl(smart_infos, deadline_wall)
 	if filter_patterns and not match_devname_only:
 		output_list = filter_rows(output_list, filter_patterns, invert_match)
 	elif invert_match and not filter_patterns:

@@ -171,6 +171,10 @@ Uses sysfs, `/proc/self/mountinfo`, `lsblk`, and optionally `smartctl`.
 
 Uses `diskutil` and `mount`, found in `/usr/sbin` and `/sbin` too when `PATH` lacks them (cron's does). READ and WRITE are blank (`null` in `-J`): macOS has no per-device throughput to read, so `-A` filters nothing. APFS snapshot nodes such as the sealed system volume (`disk3s1s1` on `/`) are listed. Every device is listed, mounted or not, except one whose size reads 0 (shown with `--show_zero_size_devices`). `DISCARD` is `diskutil`'s `Solid State`.
 
+## Upgrading to 1.70 from 1.69
+
+- Every refresh, `-t 0` too, stops at its end each `smartctl` still waiting to start (more disks than the open-file limit lets run at once, and a disk none of whose rows is shown: `-M`, a `-D` pattern), so in watch mode it never starts beside the next refresh's own on that disk. 1.69 did that only with a `--timeout`.
+
 ## Upgrading to 1.69 from 1.68
 
 - The embedded multiCMD is now 1.83. With more disks than the open-file limit lets smartctl run for at once (about 200 at the usual `ulimit -n` of 1,024), 1.68 read `UNKNOWN` for the rest (`--check` exited 3); now each runs as others end, and one that started late gets its own `--timeout` from its start (a refresh can run one more `--timeout` past its deadline, only where starts came late). One still waiting to start when the refresh's deadline comes reads `UNKNOWN` (`--check` exits 3; for many disks raise `-t` or `ulimit -n`); one that ran its `--timeout` without answering reads `TIMEOUT` (exit 1), as a stuck smartctl does, whether multiCMD stopped it or it was still running. On a glibc Python before 3.14 without `_ctypes` multiCMD's starts do not wait (its own limit, since 1.81), so there a disk past the limit reads `UNKNOWN`, as in 1.68.

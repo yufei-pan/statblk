@@ -26,7 +26,7 @@ def _smartctl_call_through_a_faked_run_command(monkeypatch):
 
 @pytest.fixture
 def clock(monkeypatch):
-    """statblk's clock, as a FakeClock the test moves (see fakes.py): 1000.0 at the start."""
+    """statblk's clock, as a FakeClock the test moves (see fakes.py): time() 1000.0 at the start, monotonic() 400.0."""
     import statblk
     from fakes import FakeClock
     fake = FakeClock()

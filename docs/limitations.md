@@ -54,16 +54,16 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Approved: chief's decision, 2026-11-30 (C325), not the user's words: one entry citing multiCMD's C311 and C312, with
   `-w` and lsblk without libudev folded in.
 
-### Loose ends of the SMART deadline with starts that wait
-- Kind: deferred (1.70)
-- What the operator sees: with `-t 0` (no limit), `-w`, more disks than the open-file limit lets smartctl run for at once, and a
-  disk whose row is not shown (`-M`, a `-D` pattern), a smartctl still waiting to start is not stopped at the end of the refresh, so
-  it can start beside the next refresh's own smartctl on that disk (1.68 the same at `-t 0`, which has no stuck check). The
-  tests' fake clock gives `time` and `monotonic` one value, so a mix-up of the two clocks would pass them; the wait for a free
-  descriptor is tested only through fakes; no test has two stuck disks at once.
-- Why: found by 1.69's re-review after its second fix round; the step back there judged the deadline's rule the minimum, so
-  these went to the next version, none worse than 1.68.
-- Plan (1.70): stop starts still waiting at the end of every refresh, `-t 0` included; a fake clock with its own monotonic base;
-  one real test with a lowered open-file limit; one with two stuck disks.
-- Revisit when: 1.70, started right after 1.69 is released.
-- Noted: 2026-12-14, 1.69's re-review and its second opinions; a deferral, not asked.
+### A smartctl on a disk whose row is not shown can outlive its refresh
+- Kind: deferred (1.71)
+- What the operator sees: with `-M` or a `-D` pattern, and `-w` shorter than `--timeout` or `-t 0`, a smartctl that started
+  on a disk none of whose rows is shown is neither read nor stopped at the end of its refresh, so if it still runs when the next
+  refresh comes, that refresh starts another beside it (the stuck check counts only runs older than `--timeout`, and `-t 0`
+  turns it off); a disk with a row shown is not affected. 1.69 the same.
+- Why: found by 1.70's final review; no worse than 1.69, so it went to the next version with the test gaps the same review
+  found (an unshown row whose smartctl started after the deadline; an assertion that a started smartctl is not stopped; a skip
+  where multiCMD's starts cannot wait, a Python built without `_ctypes`; two test comments).
+- Plan (1.71): at the end of every refresh, stop every smartctl still running (no row reads its result; one stuck in the
+  kernel is left to the stuck check, and at `-t 0`, where that check is off, no new one is started on a disk whose earlier smartctl still runs); the tests above, and a look at the margins of the two real tests' deadline assertions (tests/test_few_descriptors.py) under load.
+- Revisit when: 1.71, started right after 1.70 is released.
+- Noted: 2026-12-14, 1.70's final review and its second opinions; a deferral, not asked.
