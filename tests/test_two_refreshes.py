@@ -1,0 +1,65 @@
+"""Two refreshes that meet, with the real multiCMD and a stand-in smartctl that answers PASSED after a moment: one call
+while another is reading its smartctl (the library, from two threads), and one right after another that stopped its smartctl
+without reading them (-M). A smartctl of another call, or one that is only dying, is not a stuck one: every disk reads OK, as
+in 1.70 (1.71 as built counted every smartctl that was a child of the process at -t 0, so the second of two calls at once read
+TIMEOUT on every disk, and one right after a stop could read TIMEOUT on a disk whose stopped smartctl was not dead yet)."""
+import stat
+import threading
+import time
+
+import pytest
+
+import statblk
+from fakes import make_sysfs_block, redirect_sys_class_block
+
+DISKS = ["/dev/sda", "/dev/sdb", "/dev/sdc", "/dev/sdd"]
+
+
+@pytest.fixture
+def four_disks(monkeypatch, tmp_path):
+    """Four fake disks, each with a stand-in smartctl that answers PASSED after `sleep 0.3`. The real find_stuck_smartctl
+    stays: it is what these tests are about."""
+    smartctl = tmp_path / "smartctl"
+    smartctl.write_text('#!/bin/sh\nsleep 0.3\necho "SMART overall-health self-assessment test result: PASSED"\n')
+    smartctl.chmod(smartctl.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    for name in ("sda", "sdb", "sdc", "sdd"):
+        make_sysfs_block(tmp_path, name, size_sectors=8)
+    redirect_sys_class_block(tmp_path, monkeypatch)
+    monkeypatch.setattr(statblk, "SMARTCTL_PATH", str(smartctl))
+    monkeypatch.setattr(statblk, "IS_DARWIN", False)
+    monkeypatch.setattr(statblk, "get_blocks", lambda: list(DISKS))
+    monkeypatch.setattr(statblk, "is_block_device", lambda p: True)
+    monkeypatch.setattr(statblk, "get_partition_parent_name", lambda p: p)
+    monkeypatch.setattr(statblk, "parseMount", lambda timeout=0, unanswered=None: {})
+    monkeypatch.setattr(statblk, "get_read_write_rate_throughput_iter", lambda p: iter(lambda: (0, 0), None))
+
+
+def _cells(rows):
+    return {row[0]: row[1] for row in rows[1:]}
+
+
+@pytest.mark.parametrize("timeout", [None, 2], ids=["no timeout", "a timeout"])
+def test_a_call_while_another_reads_its_smartctl_reads_ok(four_disks, timeout):
+    # B starts 0.1 s into A's 0.3 s smartctl: A's are running, children of this process, and not stuck.
+    answers = {}
+
+    def call(label):
+        answers[label] = _cells(statblk.get_drives_info(output="NAME,SMART", timeout=timeout))
+    a = threading.Thread(target=call, args=("A",))
+    b = threading.Thread(target=call, args=("B",))
+    a.start()
+    time.sleep(0.1)
+    b.start()
+    a.join(60)
+    b.join(60)
+    assert answers == {label: {"sda": "OK", "sdb": "OK", "sdc": "OK", "sdd": "OK"} for label in ("A", "B")}
+
+
+def test_a_call_right_after_one_that_stopped_its_smartctl_reads_ok(four_disks):
+    # -M reads no row: the call stops what it started, and waits for it to end. The next call, at once, starts its own
+    # (1.71: a stopped smartctl still dying counted as a stuck one: some disks read TIMEOUT, in about half the runs). Six
+    # pairs, for the 0.01 s a smartctl takes to die.
+    for _ in range(6):
+        assert statblk.get_drives_info(output="NAME,SMART", mounted_only=True, timeout=None)[1:] == []
+        assert _cells(statblk.get_drives_info(output="NAME,SMART", timeout=None)) == {
+            "sda": "OK", "sdb": "OK", "sdc": "OK", "sdd": "OK"}

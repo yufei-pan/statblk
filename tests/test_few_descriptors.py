@@ -20,19 +20,30 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DISKS, NOFILE = 64, 40
 # The second case's stand-ins answer after DELAY seconds, which is when the descriptors of a wave come free and the
 # next starts, where a refresh leaves them to. SETTLE is how long after the refresh returned a start may still finish
-# starting (one that was under way as it returned: its process being created) or a stopped smartctl may still be
-# running, and it is shorter than DELAY, so that a start that waited, or an answer, still shows (1.69 and 1.70).
-# Measured over 48 runs of each case at 1/8 of a CPU each (Python 3.9, 8 at once on one CPU; Python 3.11, 4 at once on
-# half a CPU): the latest start came 0.19 s after the return, and the last stopped smartctl was seen running 0.21 s
-# after it (0.40 s in one run of an earlier form of the helper).
+# starting (one that was under way as it returned: its process being created), and it is shorter than DELAY, so that a
+# start that waited, or an answer, still shows (1.69 and 1.70). Measured over 48 runs of each case at 1/8 of a CPU each
+# (Python 3.9, 8 at once on one CPU; Python 3.11, 4 at once on half a CPU): the latest start came 0.19 s after the return
+# (b171sb, before the end of a refresh waited for what it stopped; 1.71's fix round: none came after it, 72 runs of each case).
 DELAY, SETTLE = 3.0, 1.5
+# How long a test waits for what must come (every stand-in gone, every one started) before it fails, in seconds. The end of
+# a refresh waits for the stand-ins it stops, and stopping 16 or 64 took 0.4 s at most at 1/8 of a CPU each (Python
+# 3.9 and 3.11, 24 and 16 runs of each case, fix round f171sb), so 20 s is 50 times that. A wait ends as soon as what it waits
+# for holds.
+WAIT_BOUND = 20
+# How long after the deadline a start may still begin in the deadline case, in seconds: one under way as the deadline's
+# stop came (its process being created, or multiCMD's thread waking). The helper frees the descriptors only 1.5 s past the
+# deadline, so a start that the deadline's stop did not stop begins no sooner than that: with the stop made a no-op, every
+# start that waited began 1.5 s or more past it (the case then fails). With the stop in place none began after the deadline
+# in 72 runs at 1/8 of a CPU each (the latest began 1.0 s before it: the starts that can come as the refresh begins).
+LATE = 1.0
 # where multiCMD's starts cannot wait (a glibc Python without _ctypes, its own limit since 1.81), a start past the limit
 # fails at once instead: nothing is left waiting for the refresh to stop
 needs_starts_that_wait = pytest.mark.skipif(
     not statblk.multiCMD._STARTS_MAY_WAIT,
     reason="multiCMD's starts do not wait for a free file descriptor on this Python (glibc, no _ctypes)")
 # what the helper takes, apart from its root and work
-DEFAULTS = dict(disks=DISKS, nofile=NOFILE, hang=False, release=False, delay=0, settle=0, after=0, unkillable=False, second=False)
+DEFAULTS = dict(disks=DISKS, nofile=NOFILE, hang=False, release=False, delay=0, settle=0, until=None, after=0,
+                unkillable=False, second=False)
 
 
 def _refresh(tmp_path, **args):
@@ -64,14 +75,18 @@ def _never_started(answer):
 def test_a_start_waiting_for_a_descriptor_at_the_deadline_is_stopped_reads_unknown_and_never_runs(tmp_path):
     # Every smartctl hangs. The ones that started by the deadline (-t 1) read TIMEOUT; those that were still waiting
     # for a descriptor are stopped there and read UNKNOWN, and when the hung ones end (the helper kills them once the
-    # rows are read, freeing their descriptors) they do not start. One that started after the deadline is stopped too.
-    # (Measured over 48 runs at 1/8 of a CPU each, Python 3.9 and 3.11: 10 or more had started by the deadline, one is
-    # needed, and 50 or more never started.)
+    # rows are read, freeing their descriptors, 1.5 s past the deadline) they do not start: the deadline's stop is what
+    # keeps them from it, and the end of the refresh comes too late for that. One that started after the deadline is
+    # stopped too. (Measured over 48 runs at 1/8 of a CPU each, Python 3.9 and 3.11: 10 or more had started by the
+    # deadline, one is needed, and 50 or more never started.)
     answer = _refresh(tmp_path, timeout=1, mounted_only=False, hang="chatty", release=True, after=1.0)
     never = _never_started(answer)
     after, deadline, cells = answer["after"], answer["deadline"], answer["cells"]
+    assert deadline is not None, "the deadline's stop did not come, with smartctl still running at it"
     in_time = {disk for disk, task in after.items() if task["start_time"] is not None and task["start_time"] <= deadline}
     assert in_time
+    assert not {disk for disk, task in after.items() if task["start_time"] is not None and task["start_time"] > deadline + LATE}, \
+        "a start began long after the deadline: its stop did not keep it from starting"
     # (the refresh's end stops every one still running, so what the in-time ones' flags read at the return is not set)
     assert all(task["stopped"] for disk, task in answer["at_return"].items() if disk not in in_time)
     assert {disk: cells[disk] for disk in never} == {disk: "UNKNOWN" for disk in never}
@@ -84,8 +99,10 @@ def test_with_no_timeout_a_start_still_waiting_when_the_refresh_returns_is_stopp
     # -t 0 has no deadline, and -M reads no row, so no smartctl is joined: the refresh returns with the starts that
     # wait still waiting. Each smartctl answers after DELAY, which frees descriptors: 1.69 let the waiting ones start,
     # wave after wave, beside the next refresh's own on the same disk in watch mode. 1.70 stopped those, and let the
-    # ones that had started answer; 1.71 stops them too: none answers, none runs SETTLE after the return.
-    answer = _refresh(tmp_path, timeout=0, mounted_only=True, delay=DELAY, settle=SETTLE, after=DELAY + 1 - SETTLE)
+    # ones that had started answer; 1.71 stops them too: none answers after the refresh returned (one that answered
+    # before it, a refresh that took longer than DELAY, was not stopped too late), and none runs on.
+    answer = _refresh(tmp_path, timeout=0, mounted_only=True, delay=DELAY, until="gone", settle=WAIT_BOUND,
+                      after=DELAY + 1 - SETTLE)
     _never_started(answer)
     assert answer["cells"] == {} and answer["deadline"] is None
     assert answer["alive_settled"] == [] and answer["answered_after"] == []
@@ -96,22 +113,25 @@ def test_a_smartctl_still_running_when_the_refresh_returns_is_stopped(tmp_path, 
     # -M leaves every row unread, and every smartctl hangs: the ones that started were not stopped when the refresh
     # returned, so a watch refresh made after a pause shorter than --timeout (or at -t 0, whatever the pause) started
     # another beside each, one more a refresh (1.70, 1.69 the same). No open-file limit here: all of them start. 1.70
-    # leaves them running for the 5 s of --timeout, and for ever at -t 0; SETTLE is the time they have to be gone.
-    answer = _refresh(tmp_path, timeout=timeout, mounted_only=True, hang="silent", disks=16, nofile=None, settle=SETTLE)
+    # leaves them running for the 5 s of --timeout, and for ever at -t 0; the stop now waits for them, so they are gone
+    # when the refresh returns (the watch, up to WAIT_BOUND, only absorbs a host too busy for that).
+    answer = _refresh(tmp_path, timeout=timeout, mounted_only=True, hang="silent", disks=16, nofile=None, until="gone",
+                      settle=WAIT_BOUND)
     assert answer["ran_after"], "no smartctl started before the refresh returned: this run proves nothing"
     assert answer["alive_settled"] == []
 
 
-def test_with_no_timeout_no_smartctl_starts_on_a_disk_whose_earlier_one_cannot_be_stopped(tmp_path):
+@pytest.mark.parametrize("timeout", [0, 3], ids=["no timeout", "a timeout"])
+def test_no_smartctl_starts_on_a_disk_whose_earlier_one_cannot_be_stopped(tmp_path, timeout):
     # The stand-ins hang and multiCMD's signals reach nothing, as for a smartctl in uninterruptible I/O on a dying
-    # disk: the refresh stops them, and they run on. At -t 0 the check for a stuck smartctl, which counts only one older
-    # than --timeout, has no timeout to count by, so 1.70 started another beside each, one more a refresh. 1.71 gives a
-    # disk where a smartctl of this process still runs none (second refresh, SETTLE after the first, by when every
-    # start of the first has begun).
+    # disk: the refresh stops them, and they run on. The check for a stuck smartctl counts only one older than --timeout
+    # (-t 0: no check at all), so 1.70 started another beside each at -t 0, one more a refresh, and with `-w 1 -t 3`
+    # three at once. 1.71 gives a disk where a smartctl that the end of a refresh stopped still runs none, whatever
+    # its age and its parent (the second refresh comes once every start of the first has begun).
     if not os.path.isdir("/proc/self"):
         pytest.skip("the check reads /proc, which this system has not")
-    answer = _refresh(tmp_path, timeout=0, mounted_only=True, hang="silent", disks=16, nofile=None, unkillable=True,
-                      second=True, settle=SETTLE)
+    answer = _refresh(tmp_path, timeout=timeout, mounted_only=True, hang="silent", disks=16, nofile=None,
+                      unkillable=True, second=True, until="started", settle=WAIT_BOUND)
     earlier = set(answer["alive_before_second"])
     assert earlier, "no smartctl started before the refresh returned: this run proves nothing"
     assert earlier <= set(answer["skipped_second"])
