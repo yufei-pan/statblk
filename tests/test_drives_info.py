@@ -1,18 +1,20 @@
 import errno
 import os
-import threading
 from collections import defaultdict
 from types import SimpleNamespace
 
 import pytest
 
 import statblk
-from fakes import FakeCmdResult, make_sysfs_block, redirect_sys_class_block
+from fakes import FakeCmdResult, make_proc_process, make_sysfs_block, redirect_sys_class_block
 
 REAL_READ_DISCARD_SUPPORT = statblk.read_discard_support
+REAL_READ_SIZE = statblk.read_size
 REAL_READ_MODEL_AND_SERIAL = statblk.read_model_and_serial
 REAL_PARSE_MOUNT = statblk.parseMount
 REAL_THROUGHPUT_ITER = statblk.get_read_write_rate_throughput_iter
+REAL_FIND_STUCK_SMARTCTL = statblk.find_stuck_smartctl
+PASSED = ["SMART overall-health self-assessment test result: PASSED"]
 
 
 def _mount_table(device="/dev/sda1", mp="/data"):
@@ -41,7 +43,7 @@ def _patch_linux_basics(monkeypatch, devices=None, mounts=None):
     monkeypatch.setattr(statblk, "get_read_write_rate_throughput_iter", fake_tpt)
     # Keep unit tests off the host's real sysfs / smartctl.
     monkeypatch.setattr(statblk, "SMARTCTL_PATH", None)
-    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than, unreadable=None: set())
+    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than: set())
     monkeypatch.setattr(statblk, "read_model_and_serial", lambda p: ("", ""))
     monkeypatch.setattr(statblk, "read_discard_support", lambda p: "N/A")
     monkeypatch.setattr(statblk, "read_size", lambda p: 1000)
@@ -443,7 +445,7 @@ def test_disk_with_stuck_smartctl_gets_no_new_one(tmp_path, monkeypatch):
     redirect_sys_class_block(tmp_path, monkeypatch)
     monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
     asked = []
-    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than, unreadable=None: asked.append(older_than) or {"/dev/sda"})
+    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than: asked.append(older_than) or {"/dev/sda"})
     smart = FakeCmdResult(["SMART overall-health self-assessment test result: PASSED"])
     commands = _patch_multicmd(monkeypatch, smart)
     rows = statblk.get_drives_info(output="NAME,SMART", timeout=2)
@@ -453,190 +455,219 @@ def test_disk_with_stuck_smartctl_gets_no_new_one(tmp_path, monkeypatch):
     assert len(smart.join_timeouts) == 1  # only sdb's: sda's TIMEOUT waited for nothing
 
 
-def _recorded_disk_refreshes(tmp_path, monkeypatch, timeout):
-    """sda's hung smartctl (a fake that is still running) stopped at the end of a refresh that reads no row (-M), which
-    records the disk. Returns (the commands run, what find_stuck_smartctl was asked and answers: a list of ages and the set
-    it returns, a function that makes a refresh: its rows, and a list that makes the scan of the record (age 0) a scan
-    that could not look when it holds anything: it then says so, as find_stuck_smartctl does, and finds nothing)."""
+@pytest.mark.parametrize("timeout", [0, None], ids=["-t 0", "the library default"])
+@pytest.mark.parametrize("age, cell, started", [(61, "TIMEOUT", False), (59, "OK", True)],
+                         ids=["older than 60 s", "younger than 60 s"])
+def test_with_no_timeout_a_smartctl_older_than_60_s_is_stuck(tmp_path, monkeypatch, timeout, age, cell, started):
+    # -t 0 has no --timeout to tell a stuck smartctl by: 1.71 and 1.70 started one beside an earlier run's (cron, another
+    # statblk, another tool) every time. A smartctl older than 60 s (STUCK_AGE_WITH_NO_TIMEOUT, smartmontools' own limit
+    # for one command) counts as stuck: sda reads TIMEOUT at once and gets none. One younger is left alone: sda gets its
+    # own, which its row waits for with no limit. The real scan reads a fake /proc, whose ages count on a fake boot clock.
     make_sysfs_block(tmp_path, "sda", size_sectors=1)
-    _patch_linux_basics(monkeypatch, mounts=defaultdict(list))
+    _patch_linux_basics(monkeypatch, devices=["/dev/sda1"], mounts=defaultdict(list))
     redirect_sys_class_block(tmp_path, monkeypatch)
     monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
-    asked, running, blind = [], set(), []
+    proc = tmp_path / "proc"
+    make_proc_process(proc, 41, ["/usr/sbin/smartctl", "-n", "standby", "-H", "/dev/sda"], age=age)
+    monkeypatch.setattr(statblk, "_boot_seconds", lambda: 1000)
+    asked = []
+    monkeypatch.setattr(statblk, "find_stuck_smartctl",
+                        lambda older_than: asked.append(older_than) or REAL_FIND_STUCK_SMARTCTL(older_than, proc=str(proc)))
+    commands = _patch_multicmd(monkeypatch, FakeCmdResult(PASSED))
+    assert statblk.get_drives_info(output="NAME,SMART", timeout=timeout)[1:] == [["sda1", cell]]
+    assert asked == [statblk.STUCK_AGE_WITH_NO_TIMEOUT] == [60]
+    assert [c for c in commands if "smartctl" in c] == (["/usr/sbin/smartctl -n standby -H /dev/sda"] if started else [])
 
-    def find_stuck_smartctl(older_than, unreadable=None):
-        asked.append(older_than)
-        if older_than == 0 and blind and unreadable is not None:
-            unreadable.append(OSError(errno.EMFILE, os.strerror(errno.EMFILE)))
-            return set()
-        return set(running) if older_than == 0 else set()  # the age rule finds nothing here: only a record makes a disk stuck
-    monkeypatch.setattr(statblk, "find_stuck_smartctl", find_stuck_smartctl)
-    hung = FakeCmdResult([], None, alive=True, start_time=900.0)
-    answers = [hung, FakeCmdResult(["SMART overall-health self-assessment test result: PASSED"])]
+
+HIDDEN = [  # how sda's row is left out before its SMART is read, and sdb's is shown
+    pytest.param(dict(mounted_only=True), id="-M"),
+    pytest.param(dict(filter_patterns=["sdb"], match_devname_only=True), id="a -D pattern"),
+    pytest.param(dict(filter_patterns=["sda"], match_devname_only=True, invert_match=True), id="a -D -v pattern"),
+]
+
+
+@pytest.mark.parametrize("timeout", [0, 2], ids=["-t 0", "-t 2"])
+@pytest.mark.parametrize("filters", HIDDEN)
+def test_a_disk_none_of_whose_rows_is_shown_gets_no_smartctl(tmp_path, monkeypatch, filters, timeout):
+    # -M and a -D pattern drop a row before its SMART is read: its disk gets no smartctl, so none runs with no row to wait
+    # for it. 1.71 and 1.70 started one on every disk; in watch mode one that hung ran on beside the next refresh's
+    # (1.70), or the end of each refresh stopped it and waited up to 2.5 s (1.71). sdb's row is shown and reads its own.
+    make_sysfs_block(tmp_path, "sda", size_sectors=1)
+    make_sysfs_block(tmp_path, "sdb", size_sectors=1)
+    _patch_linux_basics(monkeypatch, devices=["/dev/sda1", "/dev/sdb1"], mounts=_mount_table("/dev/sdb1", "/data"))
+    monkeypatch.setattr(statblk, "get_partition_parent_name", lambda p: p[:-1])
+    redirect_sys_class_block(tmp_path, monkeypatch)
+    monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
+    commands = _patch_multicmd(monkeypatch, FakeCmdResult(PASSED))
+    assert statblk.get_drives_info(output="NAME,SMART", timeout=timeout, **filters)[1:] == [["sdb1", "OK"]]
+    assert [c for c in commands if "smartctl" in c] == ["/usr/sbin/smartctl -n standby -H /dev/sdb"]
+
+
+def test_a_partition_shown_alone_gets_its_disks_smartctl(tmp_path, monkeypatch):
+    # -D '^sda2$' shows one partition of sda and not the disk: the row reads its disk's SMART, so sda gets a smartctl
+    # (whose disk a row reads is decided once, by statblk.smart_disk, for the start and for the row).
+    make_sysfs_block(tmp_path, "sda", size_sectors=1)
+    _patch_linux_basics(monkeypatch, devices=["/dev/sda", "/dev/sda1", "/dev/sda2"], mounts=defaultdict(list))
+    monkeypatch.setattr(statblk, "get_partition_parent_name", lambda p: p.rstrip("0123456789"))
+    redirect_sys_class_block(tmp_path, monkeypatch)
+    monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
+    commands = _patch_multicmd(monkeypatch, FakeCmdResult(PASSED))
+    rows = statblk.get_drives_info(output="NAME,SMART", filter_patterns=["^sda2$"], match_devname_only=True, timeout=2)
+    assert rows[1:] == [["sda2", "OK"]]
+    assert [c for c in commands if "smartctl" in c] == ["/usr/sbin/smartctl -n standby -H /dev/sda"]
+
+
+def test_a_plain_pattern_filters_after_smart_is_read_so_each_disk_gets_its_smartctl(tmp_path, monkeypatch):
+    # A pattern without -D is matched against every cell of a row, SMART among them (`statblk FAILED`), so it drops
+    # rows only once their SMART is read: each disk gets its smartctl, whichever rows the pattern keeps.
+    make_sysfs_block(tmp_path, "sda", size_sectors=1)
+    make_sysfs_block(tmp_path, "sdb", size_sectors=1)
+    _patch_linux_basics(monkeypatch, devices=["/dev/sda1", "/dev/sdb1"], mounts=defaultdict(list))
+    monkeypatch.setattr(statblk, "get_partition_parent_name", lambda p: p[:-1])
+    redirect_sys_class_block(tmp_path, monkeypatch)
+    monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
     commands = []
 
     def run_command(command, *a, **k):
         commands.append(command)
-        return answers[min(len(commands), len(answers)) - 1] if "smartctl" in command else FakeCmdResult([])
+        failing = command.endswith(" /dev/sda")
+        return FakeCmdResult(["SMART overall-health self-assessment test result: FAILED!"] if failing else PASSED)
     monkeypatch.setattr(statblk.multiCMD, "run_command", run_command)
-
-    def refresh(**filters):
-        return statblk.get_drives_info(output="NAME,SMART", timeout=timeout, **filters)
-    assert refresh(mounted_only=True)[1:] == []
-    assert hung.stop  # no row read it: the end of the refresh stopped it
-    return commands, asked, running, refresh, blind
-
-
-@pytest.mark.parametrize("timeout", [0, 2], ids=["no timeout", "a timeout"])
-def test_a_disk_whose_stopped_smartctl_still_runs_gets_no_new_one_and_reads_timeout(tmp_path, monkeypatch, timeout):
-    # The end of a refresh stops a smartctl that no row read and records its disk. One that cannot be killed (a fake
-    # whose find_stuck_smartctl still finds it: a smartctl in uninterruptible I/O, or sudo's child) is found at the next
-    # start, of any age (asked with 0), also at -t 0, where 1.70 started another beside it every refresh: the disk gets
-    # no new one and reads TIMEOUT. Once none runs, the disk leaves the record and its smartctl starts as normal.
-    commands, asked, running, refresh, blind = _recorded_disk_refreshes(tmp_path, monkeypatch, timeout)
-    assert statblk._STOPPED_SMARTCTL == {os.path.realpath("/dev/sda")}
-    running.add("/dev/sda")  # it is still there
-    del asked[:]
-    assert refresh()[1:] == [["sda1", "TIMEOUT"]]
-    assert len([c for c in commands if "smartctl" in c]) == 1  # no new one
-    assert asked == ([timeout, 0] if timeout else [0]) and statblk._STOPPED_SMARTCTL == {os.path.realpath("/dev/sda")}
-    running.clear()  # it has ended
-    assert refresh()[1:] == [["sda1", "OK"]]
-    assert len([c for c in commands if "smartctl" in c]) == 2
-    assert statblk._STOPPED_SMARTCTL == set()
+    monkeypatch.setattr(statblk.multiCMD, "format_bytes", lambda n, **k: str(n))
+    rows = statblk.get_drives_info(output="NAME,SMART", filter_patterns=["FAILED"], timeout=2)
+    assert rows[1:] == [["sda1", "FAILED!"]]
+    assert sorted(c for c in commands if "smartctl" in c) == ["/usr/sbin/smartctl -n standby -H /dev/sda",
+                                                             "/usr/sbin/smartctl -n standby -H /dev/sdb"]
 
 
-@pytest.mark.parametrize("timeout", [0, 2], ids=["no timeout", "a timeout"])
-def test_a_scan_that_could_not_look_keeps_the_record_and_the_disk_reads_timeout(tmp_path, monkeypatch, timeout):
-    # The scan of a recorded disk finds nothing when it could not look (out of descriptors: EMFILE, ENFILE; ENOMEM, EIO:
-    # any error but those in statblk._PROC_NOTHING_TO_SEE), and that is not "no smartctl runs": a smartctl it could not see
-    # may still be there, and a second would start beside the stuck one (c72ddd3 dropped the record). The disk stays
-    # recorded and reads TIMEOUT, with no new start, at -t 0 and at a --timeout; once the scan can look and finds none,
-    # the disk leaves the record.
-    commands, asked, running, refresh, blind = _recorded_disk_refreshes(tmp_path, monkeypatch, timeout)
-    blind.append(True)
-    for _ in range(2):
-        assert refresh()[1:] == [["sda1", "TIMEOUT"]]
-        assert len([c for c in commands if "smartctl" in c]) == 1  # no new one
-        assert statblk._STOPPED_SMARTCTL == {os.path.realpath("/dev/sda")}
-    del blind[:]
-    assert refresh()[1:] == [["sda1", "OK"]]
-    assert len([c for c in commands if "smartctl" in c]) == 2
-    assert statblk._STOPPED_SMARTCTL == set()
+def _smartctl_disks(commands):
+    """The disks the smartctl commands of a run were started on."""
+    return [c.rsplit(" ", 1)[1] for c in commands if "smartctl" in c]
 
 
-def test_find_stuck_disks_reads_the_scan_of_the_record_as_unable_only_when_it_says_so(monkeypatch):
-    # sda is recorded. The scan finds nothing and says nothing: sda leaves the record. It finds nothing and says it could
-    # not look: sda stays, and counts as stuck. A listing of the age rule (older than the timeout) is asked with no list
-    # to fill: its answer is used as it is, whatever it could not read (a deferral to 1.72, docs/limitations.md; this
-    # fake reports nothing unreadable to that call, so no test here pins that).
-    statblk._STOPPED_SMARTCTL.add("/dev/sda")
-    unable = []
-
-    def find_stuck_smartctl(older_than, unreadable=None):
-        if older_than == 0 and unable and unreadable is not None:
-            unreadable.append(OSError(errno.ENFILE, os.strerror(errno.ENFILE)))
-        return {"/dev/sdb"} if older_than else set()
-    monkeypatch.setattr(statblk, "find_stuck_smartctl", find_stuck_smartctl)
-    unable.append(True)
-    assert statblk.find_stuck_disks(2) == {"/dev/sda", "/dev/sdb"}
-    assert statblk._STOPPED_SMARTCTL == {"/dev/sda"}
-    del unable[:]
-    assert statblk.find_stuck_disks(2) == {"/dev/sdb"}
-    assert statblk._STOPPED_SMARTCTL == set()
-
-
-def test_a_stop_recorded_while_find_stuck_disks_scans_is_not_dropped(monkeypatch):
-    # Two calls at once in one process (library use). Call X's find_stuck_disks snapshots the record (sda), and its scan
-    # finds no smartctl on sda. While it scans, call Y's end-of-refresh stop (stop_smartctl) stops a smartctl on sda
-    # that was started since, and records the disk again. X's removal must not drop what Y recorded after X's snapshot:
-    # c72ddd3 did, and the next start at -t 0 then began a second smartctl beside the one that cannot be killed.
-    sda = os.path.realpath("/dev/sda")
-    statblk._STOPPED_SMARTCTL.add(sda)
-    scanning, go_on = threading.Event(), threading.Event()
-
-    def find_stuck_smartctl(older_than, unreadable=None):
-        scanning.set()
-        assert go_on.wait(30)
-        return set()
-    monkeypatch.setattr(statblk, "find_stuck_smartctl", find_stuck_smartctl)
-    found = []
-    x = threading.Thread(target=lambda: found.append(statblk.find_stuck_disks(0)))
-    x.start()
-    try:
-        assert scanning.wait(30)
-        statblk.stop_smartctl({"/dev/sda": FakeCmdResult(alive=True, start_time=1000.0)})  # call Y, on this thread
-    finally:
-        go_on.set()
-        x.join(30)
-    assert not x.is_alive() and found == [set()]  # no smartctl was seen on sda: no TIMEOUT now
-    assert statblk._STOPPED_SMARTCTL == {sda}  # but Y's record stays for the next start to look at
-    monkeypatch.setattr(statblk, "find_stuck_smartctl", lambda older_than, unreadable=None: set())
-    assert statblk.find_stuck_disks(0) == set() and statblk._STOPPED_SMARTCTL == set()  # which finds none, and drops it
-
-
-@pytest.mark.parametrize("timeout", [0, 2], ids=["no timeout", "a timeout"])
-def test_a_disk_nothing_was_stopped_on_is_not_scanned_for_and_a_smartctl_of_another_tool_beside_it_is_not_stuck(
-        tmp_path, monkeypatch, timeout):
-    # 1.71 at -t 0 counted every smartctl that was a child of this process: two calls at once (threads) read each other's
-    # as stuck, TIMEOUT on every disk. The record is scanned for (one scan of every process, asked with 0) only while a
-    # disk is recorded, and none is: at -t 0 nothing is scanned for, with a --timeout only the age rule is, and a smartctl
-    # running on sda (another tool's, another call's, younger than the timeout) leaves a disk that is not recorded alone.
-    # (Once a disk is recorded, any smartctl running on it counts, whoever started it: the record is per disk.)
-    make_sysfs_block(tmp_path, "sda", size_sectors=1)
-    _patch_linux_basics(monkeypatch)
+def _two_whole_disks(tmp_path, monkeypatch, mounts=None, sectors=(1, 1)):
+    """Hardware disks sda and sdb on a fake sysfs (the real read_size), smartctl answering PASSED, nothing mounted unless
+    mounts says so (device -> entries); returns the list the commands run are appended to."""
+    make_sysfs_block(tmp_path, "sda", size_sectors=sectors[0])
+    make_sysfs_block(tmp_path, "sdb", size_sectors=sectors[1])
+    _patch_linux_basics(monkeypatch, devices=["/dev/sda", "/dev/sdb"],
+                        mounts=defaultdict(list) if mounts is None else mounts)
+    monkeypatch.setattr(statblk, "get_partition_parent_name", lambda p: p)
+    monkeypatch.setattr(statblk, "read_size", REAL_READ_SIZE)
     redirect_sys_class_block(tmp_path, monkeypatch)
     monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
-    asked = []
-    monkeypatch.setattr(statblk, "find_stuck_smartctl",
-                        lambda older_than, unreadable=None: asked.append(older_than) or ({"/dev/sda"} if older_than == 0 else set()))
-    commands = _patch_multicmd(monkeypatch, FakeCmdResult(["SMART overall-health self-assessment test result: PASSED"]))
-    assert statblk.get_drives_info(output="NAME,SMART", timeout=timeout)[1:] == [["sda1", "OK"]]
-    assert asked == ([timeout] if timeout else [])
-    assert [c for c in commands if "smartctl" in c] == ["/usr/sbin/smartctl -n standby -H /dev/sda"]
+    return _patch_multicmd(monkeypatch, FakeCmdResult(PASSED))
 
 
-def test_find_stuck_disks_counts_a_recorded_disk_while_a_smartctl_runs_on_it_and_one_older_than_the_timeout(monkeypatch):
-    # sda and sdc are recorded (a stop was on them). A recorded disk counts while any smartctl runs on it, whoever started
-    # it (the record is per disk): sda still has one, sdc has none any more (it leaves the record). sdb has one but is not
-    # recorded (another tool's, another call's): not stuck. sdd has one older than the timeout, whoever's.
-    statblk._STOPPED_SMARTCTL.update({"/dev/sda", "/dev/sdc"})
-    monkeypatch.setattr(statblk, "find_stuck_smartctl",
-                        lambda older_than, unreadable=None: {"/dev/sda", "/dev/sdb", "/dev/sdd"} if older_than == 0 else {"/dev/sdd"})
-    assert statblk.find_stuck_disks(2) == {"/dev/sda", "/dev/sdd"}
-    assert statblk._STOPPED_SMARTCTL == {"/dev/sda"}
-    assert statblk.find_stuck_disks(0) == {"/dev/sda"}  # no age to count by: the recorded disk only
+@pytest.mark.parametrize("timeout", [0, 2], ids=["-t 0", "-t 2"])
+@pytest.mark.parametrize("filters", [dict(invert_match=True), dict(invert_match=True, match_devname_only=True)],
+                         ids=["-v", "-D -v"])
+def test_v_with_no_pattern_shows_no_row_and_starts_no_smartctl(tmp_path, monkeypatch, filters, timeout):
+    # `-v` alone keeps no row, so no disk is read: a smartctl on each (under --sudo, a sign-in) would be waited for and
+    # its row dropped for nothing, every refresh
+    commands = _two_whole_disks(tmp_path, monkeypatch)
+    assert statblk.get_drives_info(output="NAME,SMART", timeout=timeout, **filters) == [["NAME", "SMART"]]
+    assert _smartctl_disks(commands) == []
 
 
-def test_stop_smartctl_records_the_disks_it_stopped_after_it_waited_for_them(monkeypatch, clock):
-    # A smartctl that still runs (or waits to start) is stopped and waited for, STOP_SMARTCTL_WAIT at most for all of them
-    # (each is stopped on a thread of its own); one that ended, and a disk with no smartctl, are left. The disks are
-    # recorded once the wait is over, so a call at the same time (another thread) does not take a smartctl that is
-    # being killed for a stuck one.
-    recorded_at_join = []
-
-    class Spy(FakeCmdResult):
-        def join(self, timeout=None):
-            recorded_at_join.append(set(statblk._STOPPED_SMARTCTL))
-            super().join(timeout)
-    runs, waits, ended = Spy(alive=True, start_time=1000.0), Spy(alive=True), Spy(["x"])
-    statblk.stop_smartctl({"/dev/sda": runs, "/dev/sdb": waits, "/dev/sdc": ended, "/dev/sdd": None})
-    assert runs.stop and waits.stop and not ended.stop
-    assert runs.stopped_joins == [statblk.STOP_SMARTCTL_WAIT] and waits.stopped_joins == [statblk.STOP_SMARTCTL_WAIT]
-    assert ended.stopped_joins == [] and ended.join_timeouts == []
-    assert recorded_at_join == [set(), set()]
-    assert statblk._STOPPED_SMARTCTL == {os.path.realpath("/dev/sda"), os.path.realpath("/dev/sdb")}
+@pytest.mark.parametrize("timeout", [0, 2], ids=["-t 0", "-t 2"])
+def test_a_whole_disk_of_size_0_gets_no_smartctl_unless_it_is_shown(tmp_path, monkeypatch, timeout):
+    # an empty card reader or optical drive: sysfs gives its size as 0 before any smartctl starts, so its row (hidden by
+    # default) needs none, every refresh; with --show_zero_size_devices the row is shown and reads one
+    commands = _two_whole_disks(tmp_path, monkeypatch, sectors=(0, 1))
+    assert statblk.get_drives_info(output="NAME,SMART", timeout=timeout)[1:] == [["sdb", "OK"]]
+    assert _smartctl_disks(commands) == ["/dev/sdb"]
+    commands.clear()
+    rows = statblk.get_drives_info(output="NAME,SMART", timeout=timeout, show_zero_size_devices=True)
+    assert rows[1:] == [["sda", "OK"], ["sdb", "OK"]]
+    assert sorted(_smartctl_disks(commands)) == ["/dev/sda", "/dev/sdb"]
 
 
-def test_the_wait_for_the_stopped_smartctl_is_one_for_all_of_them(monkeypatch, clock):
-    # A stuck one costs the refresh the whole STOP_SMARTCTL_WAIT; the next ones' joins get what is left of it, not
-    # a wait of their own (many stuck disks must not add up).
-    # (a smartctl no signal reaches: a join of it runs its whole timeout, on the clock)
-    first = FakeCmdResult(alive=True, start_time=1000.0, clock=clock, unkillable=True)
-    second = FakeCmdResult(alive=True, start_time=1000.0, clock=clock, unkillable=True)
-    statblk.stop_smartctl({"/dev/sda": first, "/dev/sdb": second})
-    assert first.stopped_joins == [statblk.STOP_SMARTCTL_WAIT] and second.stopped_joins == [0.0]
-    assert clock.now == pytest.approx(1000.0 + statblk.STOP_SMARTCTL_WAIT)
+def test_active_only_leaves_an_idle_unmounted_disk_out_before_its_smartctl_starts(tmp_path, monkeypatch):
+    # watch mode turns -A on from the second refresh: an idle disk's row is dropped on its throughput, read before the
+    # starts, once a refresh (so each sample is the interval's rate, and a hidden disk's counter stays current too)
+    commands = _two_whole_disks(tmp_path, monkeypatch)
+    rates = {"sda": (0, 0), "sdb": (5, 0)}
+    reads = []
+
+    def throughput(path):
+        name = os.path.basename(path)
+        while True:
+            reads.append(name)
+            yield rates[name]
+    monkeypatch.setattr(statblk, "get_read_write_rate_throughput_iter", throughput)
+    tpt = {}
+    for _ in range(2):
+        rows = statblk.get_drives_info(output="NAME,SMART,READ", active_only=True, timeout=2, tptDict=tpt)
+        assert rows[1:] == [["sdb", "OK", "5B/s"]]
+    assert _smartctl_disks(commands) == ["/dev/sdb", "/dev/sdb"]  # one each refresh, none for sda
+    assert reads == ["sda", "sdb"] * 2
+
+
+@pytest.mark.parametrize("usage, kept", [
+    (lambda mp, timeout=None: (1000, 350, 650), []),
+    (lambda mp, timeout=None: None, [["sda", "OK", "TIMEOUT"]]),
+], ids=["statvfs answers: idle, dropped", "statvfs hangs: stays shown"])
+def test_active_only_still_reads_smart_for_an_idle_mounted_disk(tmp_path, monkeypatch, usage, kept):
+    # a mount's idle test comes after its statvfs, which can hang, and a mount that failed stays shown under -A: its disk
+    # reads SMART first (sdb, not mounted, is idle and left out before the starts)
+    commands = _two_whole_disks(tmp_path, monkeypatch, mounts=_mount_table("/dev/sda", "/data"))
+    monkeypatch.setattr(statblk, "get_statvfs_use_size", usage)
+    monkeypatch.setattr(statblk, "get_read_write_rate_throughput_iter", lambda path: iter(lambda: (0, 0), None))
+    rows = statblk.get_drives_info(output="NAME,SMART,FSUSE%", active_only=True, timeout=2)
+    assert rows[1:] == kept
+    assert _smartctl_disks(commands) == ["/dev/sda"]
+
+
+def test_formated_only_is_applied_after_smart_is_read(tmp_path, monkeypatch):
+    # -F needs lsblk's answer, which is not in hand before the starts: waiting for it would hold every smartctl back, and
+    # a hung lsblk would hold them to the deadline. So a disk that -F leaves out still gets its smartctl (README).
+    commands = _two_whole_disks(tmp_path, monkeypatch)
+    lsblk = ['NAME="/dev/sda" SIZE="1000" FSTYPE="" UUID="" LABEL="" MODEL="" SERIAL=""',
+             'NAME="/dev/sdb" SIZE="1000" FSTYPE="ext4" UUID="" LABEL="" MODEL="" SERIAL=""']
+
+    def run_command(command, *a, **k):
+        commands.append(command)
+        return FakeCmdResult(lsblk if command.startswith("lsblk") else PASSED)
+    monkeypatch.setattr(statblk.multiCMD, "run_command", run_command)
+    rows = statblk.get_drives_info(output="NAME,SMART", formated_only=True, timeout=2)
+    assert rows[1:] == [["sdb", "OK"]]
+    assert sorted(_smartctl_disks(commands)) == ["/dev/sda", "/dev/sdb"]
+
+
+@pytest.mark.parametrize("call", [
+    pytest.param(lambda disks: statblk.start_smartctl(block_devices=disks, timeout=2), id="by keyword"),
+    pytest.param(lambda disks: statblk.start_smartctl(disks, 2), id="by position"),
+    pytest.param(lambda disks: statblk.start_smartctl(iter(disks), 2), id="an iterator"),
+])
+def test_start_smartctl_keeps_1_71s_parameters(tmp_path, monkeypatch, call):
+    # 1.71's start_smartctl(block_devices, timeout): its first parameter keeps its name and meaning (1.72 as first built
+    # renamed it, so a keyword call raised TypeError), and any iterable does, an iterator too (one the membership check
+    # used up left every disk after the first without a smartctl)
+    commands = _two_whole_disks(tmp_path, monkeypatch)
+    started = call(["/dev/sda", "/dev/sdb"])
+    assert sorted(started) == ["/dev/sda", "/dev/sdb"] and all(task is not None for task in started.values())
+    assert sorted(_smartctl_disks(commands)) == ["/dev/sda", "/dev/sdb"]
+
+
+def test_a_device_whose_node_goes_as_the_starts_begin_still_has_its_smartctl_joined(tmp_path, monkeypatch):
+    # sdb's node goes (a USB disk pulled) as the starts begin: the fake takes it away when sda's smartctl starts, before
+    # sdb's own. Its row reads the disk decided before the starts, so the smartctl is waited for and its answer shown.
+    # Decided again at the row, no disk was found, nothing joined it, and at -t 0 it would have run on, watched by no row.
+    _two_whole_disks(tmp_path, monkeypatch)
+    nodes = {"/dev/sda", "/dev/sdb"}
+    monkeypatch.setattr(statblk, "is_block_device", lambda p: p in nodes)
+    ran = {}
+
+    def run_command(command, *a, **k):
+        task = ran[command.rsplit(" ", 1)[1]] = FakeCmdResult(PASSED)
+        nodes.discard("/dev/sdb")  # at the first start, sda's: sdb's node is gone before its own start and its row
+        return task
+    monkeypatch.setattr(statblk.multiCMD, "run_command", run_command)
+    rows = statblk.get_drives_info(output="NAME,SMART", timeout=0)
+    assert sorted(ran) == ["/dev/sda", "/dev/sdb"]
+    assert rows[1:] == [["sda", "OK"], ["sdb", "OK"]]
+    assert [len(task.join_timeouts) for task in ran.values()] == [1, 1]
 
 
 def test_hung_mount_shown_as_timeout(monkeypatch):
@@ -679,7 +710,10 @@ def test_autofs_mounts_ignored(tmp_path, monkeypatch):
     assert list(table) == ["/dev/sda1"]
 
 
-def test_unmounted_size_from_lsblk_skips_sysfs_read(monkeypatch):
+def test_unmounted_size_is_lsblks_and_sysfs_is_read_once_a_refresh(monkeypatch):
+    # sysfs's size is read once a refresh, for the decision made before the starts (a size of 0 hides the row, and its disk
+    # gets no smartctl: test_a_whole_disk_of_size_0_gets_no_smartctl_unless_it_is_shown asserts that; no smartctl starts
+    # here); the row shows lsblk's size when lsblk gave one
     _patch_linux_basics(monkeypatch, mounts=defaultdict(list))
     reads = []
     monkeypatch.setattr(statblk, "read_size", lambda p: reads.append(p) or 1)
@@ -688,7 +722,7 @@ def test_unmounted_size_from_lsblk_skips_sysfs_read(monkeypatch):
     ))
     rows = statblk.get_drives_info(output="NAME,SIZE", timeout=2)
     assert rows[1:] == [["sda1", "1000B"]]
-    assert reads == []
+    assert reads == ["/sys/class/block/sda1"]
 
 
 def test_invert_match_no_patterns_devname_only_header_only(monkeypatch):

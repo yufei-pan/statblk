@@ -68,7 +68,7 @@ def test_no_cmdline_read_for_other_processes(tmp_path, monkeypatch):
     make_proc_process(tmp_path, 43, ["smartctl", "-H", "/dev/sdc"], age=1)
     opened = []
     real_read_text = statblk.read_text
-    monkeypatch.setattr(statblk, "read_text", lambda path, **kw: opened.append(path) or real_read_text(path, **kw))
+    monkeypatch.setattr(statblk, "read_text", lambda path: opened.append(path) or real_read_text(path))
     assert statblk.find_stuck_smartctl(2, proc=str(tmp_path)) == {"/dev/sdb"}
     cmdlines = [p for p in opened if p.endswith("/cmdline")]
     assert cmdlines == [str(tmp_path / "42" / "cmdline")]  # not 41, and not the young 43
@@ -107,111 +107,50 @@ def test_unreadable_or_vanished_pid_is_skipped(tmp_path, monkeypatch, descending
     make_proc_process(tmp_path, 45, ["smartctl", "-H", "/dev/sdd"], age=30)
     (tmp_path / "45" / "cmdline").unlink()  # exited after stat
     (tmp_path / "self").mkdir()
-    assert _scan(tmp_path, 2) == ({"/dev/sda"}, [])  # a process that is gone is not a scan that could not look
+    assert statblk.find_stuck_smartctl(2, proc=str(tmp_path)) == {"/dev/sda"}
 
 
 def test_no_proc_is_an_empty_set(tmp_path, monkeypatch):
     make_proc_process(tmp_path, 41, ["smartctl", "-H", "/dev/sda"], age=30)
-    assert _scan(tmp_path / "missing", 2) == (set(), [])  # no /proc: nothing to look at, however often asked
-    # no boot clock (macOS, odd platform): nothing to compare against
+    assert statblk.find_stuck_smartctl(2, proc=str(tmp_path / "missing")) == set()
+    # a /proc but no boot clock (a platform that has one and not CLOCK_BOOTTIME; macOS has no /proc, and the scan returns
+    # at that, above, before it reaches the clock): nothing to compare against
     def no_clock():
         raise OSError("no CLOCK_BOOTTIME")
     monkeypatch.setattr(statblk, "_boot_seconds", no_clock)
-    assert _scan(tmp_path, 2) == (set(), [])
+    assert statblk.find_stuck_smartctl(2, proc=str(tmp_path)) == set()
 
 
-def _scan(proc, older_than):
-    """(what find_stuck_smartctl finds in proc, what it says it could not read)."""
-    unreadable = []
-    found = statblk.find_stuck_smartctl(older_than, proc=str(proc), unreadable=unreadable)
-    return found, unreadable
-
-
-def _fail_reads(monkeypatch, path_end, err):
-    """statblk.read_text fails with `err` for a path that ends in path_end, as the kernel would answer."""
-    real_read_text = statblk.read_text
-
-    def read_text(path, **kw):
-        if path.endswith(path_end):
-            raise OSError(err, os.strerror(err), path)
-        return real_read_text(path, **kw)
-    monkeypatch.setattr(statblk, "read_text", read_text)
-
-
-# A scan that could not look is not one that found nothing: out of descriptors (EMFILE for this process, ENFILE for the
-# host: the few-descriptors case), no memory, an I/O error. find_stuck_disks keeps its record then (c72ddd3 read it as
-# "no smartctl runs" and dropped the record, and a second smartctl started beside the stuck one).
-COULD_NOT_LOOK = [errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EIO]
-# Nothing to know, however often asked: gone, denied. hidepid=1 answers EPERM for every other user's process, on every
-# scan, so the record would never be dropped there (a healthy disk TIMEOUT for good) if these counted.
-NOTHING_TO_SEE = [errno.ENOENT, errno.ESRCH, errno.EACCES, errno.EPERM]
-
-
-@pytest.mark.parametrize("err", COULD_NOT_LOOK, ids=errno.errorcode.get)
-def test_a_listing_that_fails_is_a_scan_that_could_not_look(tmp_path, monkeypatch, err):
+@pytest.mark.parametrize("error, said", [(OSError(errno.EMFILE, "Too many open files"), True),
+                                         (FileNotFoundError(errno.ENOENT, "No such file or directory"), False)],
+                         ids=["out of descriptors", "no /proc"])
+def test_a_listing_that_fails_finds_none_and_says_so_under_debug_unless_there_is_no_proc(tmp_path, monkeypatch, capsys,
+                                                                                       error, said):
+    # A scan that could not look finds none: the disk then gets its smartctl, whose own answer is the cell (a stuck one
+    # reads TIMEOUT after --timeout), never a cell made up from the scan. --debug says it could not look; a host with no
+    # /proc (macOS) has nothing to look at, every refresh, and is not reported.
     make_proc_process(tmp_path, 41, ["smartctl", "-H", "/dev/sda"], age=30)
     real_listdir = os.listdir
 
     def listdir(path):
-        if path == str(tmp_path):
-            raise OSError(err, os.strerror(err), path)
+        if str(path) == str(tmp_path):
+            raise error
         return real_listdir(path)
     monkeypatch.setattr(statblk.os, "listdir", listdir)
-    found, unreadable = _scan(tmp_path, 0)
-    assert found == set() and [e.errno for e in unreadable] == [err]
-
-
-@BOTH_ORDERS
-@pytest.mark.parametrize("where", ["stat", "cmdline"])
-@pytest.mark.parametrize("err", COULD_NOT_LOOK, ids=errno.errorcode.get)
-def test_a_read_that_fails_is_a_scan_that_could_not_look_and_keeps_what_it_found(tmp_path, monkeypatch, err, where,
-                                                                                descending):
-    _list_in_order(monkeypatch, tmp_path, descending)
-    make_proc_process(tmp_path, 41, ["smartctl", "-H", "/dev/sda"], age=30)
-    make_proc_process(tmp_path, 42, ["smartctl", "-H", "/dev/sdb"], age=30)
-    _fail_reads(monkeypatch, "/42/" + where, err)
-    found, unreadable = _scan(tmp_path, 2)  # (the age rule uses what a scan found, whatever it could not read)
-    assert found == {"/dev/sda"} and [e.errno for e in unreadable] == [err]
-
-
-@BOTH_ORDERS
-@pytest.mark.parametrize("where", ["stat", "cmdline"])
-@pytest.mark.parametrize("err", NOTHING_TO_SEE, ids=errno.errorcode.get)
-def test_a_process_that_is_gone_or_hidden_is_not_a_scan_that_could_not_look(tmp_path, monkeypatch, err, where, descending):
-    _list_in_order(monkeypatch, tmp_path, descending)
-    make_proc_process(tmp_path, 41, ["smartctl", "-H", "/dev/sda"], age=30)
-    make_proc_process(tmp_path, 42, ["smartctl", "-H", "/dev/sdb"], age=30)
-    _fail_reads(monkeypatch, "/42/" + where, err)
-    assert _scan(tmp_path, 0) == ({"/dev/sda"}, [])
-
-
-@pytest.mark.parametrize("err", NOTHING_TO_SEE, ids=errno.errorcode.get)
-def test_a_listing_that_is_denied_or_has_no_proc_is_not_a_scan_that_could_not_look(tmp_path, monkeypatch, err):
-    def listdir(path):
-        raise OSError(err, os.strerror(err), path)
-    monkeypatch.setattr(statblk.os, "listdir", listdir)
-    assert _scan(tmp_path, 0) == (set(), [])
-
-
-def test_a_stat_that_is_not_a_file_is_a_scan_that_could_not_look(tmp_path):
-    # a real error from the file system, not one made up: reading a directory (EISDIR)
-    make_proc_process(tmp_path, 41, ["smartctl", "-H", "/dev/sda"], age=30)
-    (tmp_path / "41" / "stat").unlink()
-    (tmp_path / "41" / "stat").mkdir()
-    found, unreadable = _scan(tmp_path, 0)
-    assert found == set() and [e.errno for e in unreadable] == [errno.EISDIR]
+    monkeypatch.setattr(statblk, "_DEBUG_MODE", True)
+    assert statblk.find_stuck_smartctl(2, proc=str(tmp_path)) == set()
+    assert ("DEBUG [find_stuck_smartctl]" in capsys.readouterr().err) is said
 
 
 @pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="reads the kernel's /proc")
-def test_at_the_open_file_limit_the_real_scan_could_not_look_and_find_stuck_disks_keeps_the_record():
-    # The few-descriptors case itself, in a process of its own (it lowers the limit): the process holds every descriptor it
-    # may, so listing /proc fails (EMFILE). A disk this process stopped a smartctl on stays recorded and counts as stuck;
-    # c72ddd3 read the failed scan as "none runs", dropped the record, and started a second smartctl beside the stuck one.
+def test_at_the_open_file_limit_the_real_scan_finds_none_and_says_so_under_debug():
+    # The few-descriptors case itself, in a process of its own (it lowers the limit): the process holds every descriptor
+    # it may, so listing /proc fails (EMFILE). The scan finds nothing and raises nothing, and --debug says why.
     code = (
         "import errno, os, resource, sys\n"
         "sys.path.insert(0, sys.argv[1])\n"
         "import statblk\n"
-        "statblk._STOPPED_SMARTCTL.add('/dev/statblktest-stuck')\n"
+        "statblk._DEBUG_MODE = True\n"
         "hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]\n"
         "resource.setrlimit(resource.RLIMIT_NOFILE, (min(64, hard), hard))\n"
         "held = []\n"
@@ -221,13 +160,14 @@ def test_at_the_open_file_limit_the_real_scan_could_not_look_and_find_stuck_disk
         "    except OSError as e:\n"
         "        assert e.errno == errno.EMFILE, e\n"
         "        break\n"
-        "print(sorted(statblk.find_stuck_disks(0)), sorted(statblk._STOPPED_SMARTCTL))\n")
+        "print(sorted(statblk.find_stuck_smartctl(0)))\n")
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     # up to 120 s only for a host busy with other test runs: the child takes well under a second
     done = subprocess.run([sys.executable, "-c", code, root, os.path.join(root, "statblk.py")], stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, universal_newlines=True, timeout=120)
     assert done.returncode == 0, done.stderr
-    assert done.stdout.strip() == "['/dev/statblktest-stuck'] ['/dev/statblktest-stuck']"
+    assert done.stdout.strip() == "[]"
+    assert "DEBUG [find_stuck_smartctl]: [Errno %d]" % errno.EMFILE in done.stderr
 
 
 def test_by_id_symlink_argument_resolves_to_the_disk(tmp_path, monkeypatch):
@@ -242,24 +182,13 @@ def test_by_id_symlink_argument_resolves_to_the_disk(tmp_path, monkeypatch):
     assert statblk.find_stuck_smartctl(2, proc=str(tmp_path)) == {"/dev/sda"}
 
 
-def test_a_young_smartctl_is_found_at_age_zero_under_sudo_or_not(tmp_path):
-    # 0 is any age: find_stuck_disks asks for every one when a disk is recorded (stop_smartctl stopped a smartctl on it),
-    # with no age to tell it by. Under --sudo the smartctl is sudo's child (or an orphan, once sudo is gone), whoever
-    # started it: found all the same.
-    make_proc_process(tmp_path, 40, ["sudo", "smartctl", "-H", "/dev/sdb"], age=1, comm="sudo")
-    make_proc_process(tmp_path, 41, ["smartctl", "-H", "/dev/sdb"], age=1)
-    make_proc_process(tmp_path, 42, ["smartctl", "-H", "/dev/sdc"], age=1)
-    assert statblk.find_stuck_smartctl(0, proc=str(tmp_path)) == {"/dev/sdb", "/dev/sdc"}
-    assert statblk.find_stuck_smartctl(2, proc=str(tmp_path)) == set()
-
-
 @pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="reads the kernel's /proc")
 def test_the_real_proc_shows_a_smartctl_whoever_started_it(tmp_path, monkeypatch):
     # With the kernel's own /proc (its stat layout, a real boot clock): a smartctl that is a child of this process, one
     # that is a shell's child (as sudo's, under --sudo), and one whose parent has gone (what is left once sudo is
-    # killed) are all found at age 0. The disks are ones no host has, with this process's id in the name, and the three
-    # are the exact set found under those names: the scan looks at every process, so another run's smartctl on /dev/null
-    # (the same name on every host) would be found whether or not this run's were.
+    # killed) are all found by a scan for one older than 0 s. The disks are ones no host has, with this process's id in
+    # the name, and the three are the exact set found under those names: the scan looks at every process, so another
+    # run's smartctl on /dev/null (the same name on every host) would be found whether or not this run's were.
     monkeypatch.setattr(statblk, "_boot_seconds", REAL_BOOT_SECONDS)
     prefix = "/dev/statblktest%d-" % os.getpid()
     wanted = {prefix + "child", prefix + "grandchild", prefix + "orphan"}

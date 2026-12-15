@@ -92,15 +92,23 @@ def test_has_sysfs_device_and_the_parent_of_a_partition_with_no_dev_node(tmp_pat
     assert statblk.get_partition_parent_name("/dev/sda") is None  # a whole disk's own node is not there
 
 
-@pytest.mark.parametrize("nodes, smartctl, expected", [
-    ((), "/usr/sbin/smartctl", {"sda": "UNKNOWN", "sda1": "UNKNOWN", "sda2": "UNKNOWN", "loop0": "", "loop0p1": ""}),
-    (("/dev/sda",), "/usr/sbin/smartctl", {"sda": "OK", "sda1": "OK", "sda2": "OK", "loop0": "", "loop0p1": ""}),
-    (("/dev/sda",), None, {"sda": "NO SMARTCTL", "sda1": "NO SMARTCTL", "sda2": "NO SMARTCTL", "loop0": "", "loop0p1": ""}),
-], ids=["no node", "the disk's node", "the disk's node, no smartctl"])
+@pytest.mark.parametrize("nodes, smartctl, expected, started", [
+    ((), "/usr/sbin/smartctl", {"sda": "UNKNOWN", "sda1": "UNKNOWN", "sda2": "UNKNOWN", "loop0": "", "loop0p1": ""}, []),
+    (("/dev/sda",), "/usr/sbin/smartctl", {"sda": "OK", "sda1": "OK", "sda2": "OK", "loop0": "", "loop0p1": ""},
+     ["/dev/sda"]),
+    (("/dev/sda",), None, {"sda": "NO SMARTCTL", "sda1": "NO SMARTCTL", "sda2": "NO SMARTCTL", "loop0": "", "loop0p1": ""},
+     []),
+    # a container given one partition's node (--device /dev/sda1) and the host's /sys: sda1 has a node, its disk has none, so
+    # there is no smartctl to run (1.72 as first built started one on /dev/sda, and under --sudo signed in for it)
+    (("/dev/sda1",), "/usr/sbin/smartctl", {"sda": "UNKNOWN", "sda1": "UNKNOWN", "sda2": "UNKNOWN", "loop0": "", "loop0p1": ""},
+     []),
+], ids=["no node", "the disk's node", "the disk's node, no smartctl", "a partition's node, not its disk's"])
 def test_smart_of_a_partition_with_no_dev_node_follows_its_disk_through_sysfs(tmp_path, monkeypatch, nodes, smartctl,
-                                                                             expected):
+                                                                             expected, started):
     # The real has_sysfs_device() and get_partition_parent_name() on a fake sysfs tree: a partition that no longer traced
-    # to its disk would read blank (a partition has no `device` link), which --check counts as healthy.
+    # to its disk would read blank (a partition has no `device` link), which --check counts as healthy. smartctl starts
+    # only on a disk whose node is here, the one disk a row reads (1.71 also started one on /dev/sda with no node there,
+    # for its partitions, which no row read).
     _make_sysfs_host(tmp_path)
     devices = ["/dev/sda", "/dev/sda1", "/dev/sda2", "/dev/loop0", "/dev/loop0p1"]
     _patch_linux_basics(monkeypatch, devices=devices, mounts=defaultdict(list))
@@ -108,9 +116,10 @@ def test_smart_of_a_partition_with_no_dev_node_follows_its_disk_through_sysfs(tm
     monkeypatch.setattr(statblk, "is_block_device", lambda p: p in nodes)
     monkeypatch.setattr(statblk, "SMARTCTL_PATH", smartctl)
     redirect_sys_class_block(tmp_path, monkeypatch)
-    _patch_multicmd(monkeypatch, FakeCmdResult(["SMART Health Status: OK"]))
+    commands = _patch_multicmd(monkeypatch, FakeCmdResult(["SMART Health Status: OK"]))
     rows = statblk.get_drives_info(output="NAME,SMART", timeout=2)
     assert dict((r[0], r[1]) for r in rows[1:]) == expected
+    assert [c.rsplit(" ", 1)[1] for c in commands if "smartctl" in c] == started
 
 
 def _make_executable(path):
