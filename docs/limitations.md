@@ -64,6 +64,6 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   found (an unshown row whose smartctl started after the deadline; an assertion that a started smartctl is not stopped; a skip
   where multiCMD's starts cannot wait, a Python built without `_ctypes`; two test comments).
 - Plan (1.71): at the end of every refresh, stop every smartctl still running (no row reads its result; one stuck in the
-  kernel is left to the stuck check, off at `-t 0`); the tests above.
+  kernel is left to the stuck check, and at `-t 0`, where that check is off, no new one is started on a disk whose earlier smartctl still runs); the tests above, and a look at the margins of the two real tests' deadline assertions (tests/test_few_descriptors.py) under load.
 - Revisit when: 1.71, started right after 1.70 is released.
 - Noted: 2026-12-14, 1.70's final review and its second opinions; a deferral, not asked.
