@@ -377,18 +377,27 @@ def test_with_a_sudo_slower_than_the_refreshes_a_stuck_disk_has_two_smartctl_at_
     # Refreshes that come faster than sudo starts smartctl (`-w` short, a sudo that takes a moment to sign a command in):
     # sudo takes 1 s before it starts the smartctl, so when the second refresh looks, right after the first has given up
     # at its 2 s, the first's smartctl is 1 s old, not older than --timeout, and the disk gets a second one beside it
-    # (1.71 kept it to one, with its record of stopped disks; 1.70 started one each refresh). Once the first is older than
-    # --timeout the third refresh finds it and starts none: two at most per disk, which is what 1.72 does and its README
-    # says. (A refresh that comes late, as under load, finds the first already old: one then.)
+    # (1.71 kept it to one, with its record of stopped disks; 1.70 started one each refresh). Once a smartctl on each disk
+    # is older than --timeout (polled: under load sudo can take longer than a refresh to start one, and then every refresh
+    # that looks first starts another) the third refresh finds them and starts none: two at most per disk, which is what
+    # 1.72 does and its README says. (A refresh that comes late finds the first already old: one then.)
     log, sudo_log = _stuck_disks_under_sudo(monkeypatch, tmp_path, _signals_reach_nothing, sudo_delay=1)
     tables = []
+
+    def started():
+        return [line.split()[0] for line in log.read_text().splitlines()] if log.exists() else []
     try:
-        for _ in range(3):
+        for _ in range(2):
             tables.append(statblk.get_drives_info(output="NAME,SMART", timeout=2))
-        started = [line.split()[0] for line in log.read_text().splitlines()]
-        counts = {disk: started.count(disk) for disk in STUCK_DISKS}
-        assert set(counts.values()) <= {1, 2}, counts
-        assert set(started) == set(STUCK_DISKS), counts
+        for _ in range(600):  # up to 30 s, polled
+            old = set(STUCK_DISKS) <= statblk.find_stuck_smartctl(2)
+            if old:
+                break
+            time.sleep(0.05)
+        assert old, "the stand-ins were not all running and older than --timeout within 30 s: this run proves nothing"
+        tables.append(statblk.get_drives_info(output="NAME,SMART", timeout=2))
+        counts = {disk: started().count(disk) for disk in STUCK_DISKS}
+        assert set(counts.values()) <= {1, 2}, counts  # one for each of the first two refreshes at most, none for the third
         cells = {os.path.basename(disk): "TIMEOUT" for disk in STUCK_DISKS}
         assert [{row[0]: row[1] for row in table[1:]} for table in tables] == [cells] * 3
     finally:
