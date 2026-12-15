@@ -960,9 +960,9 @@ def find_stuck_smartctl(older_than, proc='/proc', unreadable=None):
 	on a dead disk, a wedged mm lock), and stat touches none.
 
 	unreadable: a list that gets the OSError of each listing or read that failed for a reason other than
-	_PROC_NOTHING_TO_SEE (out of descriptors, the case of --timeout 0 with few of them). The set may then lack a disk, so
-	an empty answer is not "none": a caller that must not take it so (find_stuck_disks, for its record) looks at the
-	list.
+	_PROC_NOTHING_TO_SEE (out of descriptors, as when a refresh holds the few it has for starts). The set may then lack a
+	disk, so an empty answer is not "none": a caller that must not take it so (find_stuck_disks, for its record) looks at
+	the list.
 	"""
 	stuck = set()
 	if unreadable is None:
@@ -1156,7 +1156,8 @@ def stop_late_smartctl(smart_infos, deadline_wall):
 
 # The disks (real paths) whose smartctl an end-of-refresh stop (stop_smartctl) had to stop, in this process: a stop does not
 # always end it (uninterruptible I/O on a dying disk, or under --sudo the smartctl sudo's own child, left behind once sudo
-# is killed), and find_stuck_smartctl then finds it. As _HUNG_STATVFS: what an earlier call left, for the next to see.
+# is killed), and find_stuck_smartctl then finds it. As _HUNG_STATVFS: what an earlier call left, for the next to see. The
+# record is per disk: while any smartctl runs on a recorded disk, whoever started it, the disk counts (find_stuck_disks).
 # _STOPPED_LOCK guards it and _STOPS_RECORDED, the number of stops that have recorded: two calls at once in one process
 # (library use) update it from two threads, and find_stuck_disks scans /proc between its snapshot and its removal, outside
 # the lock (a cmdline read can block, see find_stuck_smartctl), so a stop may record the disk again in between.

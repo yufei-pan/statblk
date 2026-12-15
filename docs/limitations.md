@@ -56,10 +56,12 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 
 ### A stuck smartctl of an earlier run is not found at `--timeout 0`
 - Kind: deferred (1.72)
-- What the operator sees: `statblk -t 0` knows only the smartctl that an earlier refresh of the same process stopped (1.71).
-  One that an earlier run (cron, another statblk) or another tool left stuck in uninterruptible I/O on a disk that this run
-  does not read (`-M`, a `-D` pattern) is not found, so each run starts one more beside it. With a `--timeout`, a smartctl
-  older than it is found, whoever started it. The README says so.
+- What the operator sees: `statblk -t 0` checks only the disks where an earlier refresh of the same process stopped a
+  smartctl (1.71), and on such a disk any smartctl counts, whoever started it. One that an earlier run (cron, another
+  statblk) or another tool left stuck in uninterruptible I/O on any other disk is not found, so each run starts one more
+  beside it: on a disk this run does not read (`-M`, a `-D` pattern) nobody waits for it, and on a shown disk the row waits
+  for the new one with no limit (`-t 0` is no limit; 1.70 the same). With a `--timeout`, a smartctl older than it is found,
+  whoever started it. The README says so.
 - Why: at no limit there is no age to tell a stuck smartctl by, and asking for every smartctl would read another tool's
   passing one as stuck (what 1.71 as built did to two calls at once). Found by 1.71's fix round, as the part of the old `-t 0`
   gap that a record of this process's own stops cannot reach; the same since 1.58, which turned the check off at `-t 0`.
