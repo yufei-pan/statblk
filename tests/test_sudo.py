@@ -132,8 +132,9 @@ def test_no_sudo_when_no_smartctl_runs(monkeypatch, capsys, tmp_path, argv, devi
 ], ids=["-v", "-A, every disk idle", "every disk of size 0"])
 def test_no_sudo_when_every_row_is_dropped_on_what_is_in_hand_before_the_starts(monkeypatch, capsys, tmp_path, argv,
                                                                                   size_sectors):
-    # these rows are dropped on a value read before the starts (sysfs, no wait), so no disk is read: no smartctl, and no
-    # sign-in either (1.72 as first built signed in, started one on each disk and waited for them, then showed nothing)
+    # these rows are dropped on what is known before the starts (-v with no pattern: nothing is read; the other two: a
+    # value from sysfs, no wait), so no disk is read: no smartctl, and no sign-in either (1.72 as first built signed in,
+    # started one on each disk and waited for them, then showed nothing)
     code, rows, asked = _sudo_run(monkeypatch, capsys, tmp_path, ["-o", "NAME,SMART"] + argv, devices=DISKS,
                                   size_sectors=size_sectors)
     assert asked == [] and rows == [] and code == 0
@@ -377,15 +378,23 @@ def test_with_a_sudo_slower_than_the_refreshes_a_stuck_disk_has_two_smartctl_at_
     # Refreshes that come faster than sudo starts smartctl (`-w` short, a sudo that takes a moment to sign a command in):
     # sudo takes 1 s before it starts the smartctl, so when the second refresh looks, right after the first has given up
     # at its 2 s, the first's smartctl is 1 s old, not older than --timeout, and the disk gets a second one beside it
-    # (1.71 kept it to one, with its record of stopped disks; 1.70 started one each refresh). Once a smartctl on each disk
-    # is older than --timeout (polled: under load sudo can take longer than a refresh to start one, and then every refresh
-    # that looks first starts another) the third refresh finds them and starts none: two at most per disk, which is what
-    # 1.72 does and its README says. (A refresh that comes late finds the first already old: one then.)
+    # (1.70 did the same, by the same age check at -t 2; 1.71 kept it to one, with its record of stopped disks). Once a
+    # smartctl on each disk is older than --timeout (polled: under load sudo can take longer than a refresh to start one,
+    # and then every refresh that looks first starts another) the third refresh finds them and starts none: two at most
+    # per disk, which is what 1.72 does and its README says. (A refresh that comes late finds the first already old: one
+    # then.)
     log, sudo_log = _stuck_disks_under_sudo(monkeypatch, tmp_path, _signals_reach_nothing, sudo_delay=1)
     tables = []
 
     def started():
         return [line.split()[0] for line in log.read_text().splitlines()] if log.exists() else []
+
+    def asked_for():
+        # sudo calls per disk. Sudo logs each as it starts, before its delay, and a refresh waits --timeout for what it
+        # started: so a refresh's own start is in it when that refresh returns, where the smartctl's own log line (after
+        # the delay) can still be coming under load. The sign-ins (-v) name no disk.
+        calls = [line.split()[-1] for line in sudo_log.read_text().splitlines()] if sudo_log.exists() else []
+        return {disk: calls.count(disk) for disk in STUCK_DISKS}
     try:
         for _ in range(2):
             tables.append(statblk.get_drives_info(output="NAME,SMART", timeout=2))
@@ -395,9 +404,11 @@ def test_with_a_sudo_slower_than_the_refreshes_a_stuck_disk_has_two_smartctl_at_
                 break
             time.sleep(0.05)
         assert old, "the stand-ins were not all running and older than --timeout within 30 s: this run proves nothing"
+        before = asked_for()
         tables.append(statblk.get_drives_info(output="NAME,SMART", timeout=2))
+        assert asked_for() == before, (before, asked_for())  # none for the third: a start of its own would add one
         counts = {disk: started().count(disk) for disk in STUCK_DISKS}
-        assert set(counts.values()) <= {1, 2}, counts  # one for each of the first two refreshes at most, none for the third
+        assert set(counts.values()) <= {1, 2}, counts  # one for each of the first two refreshes at most
         cells = {os.path.basename(disk): "TIMEOUT" for disk in STUCK_DISKS}
         assert [{row[0]: row[1] for row in table[1:]} for table in tables] == [cells] * 3
     finally:

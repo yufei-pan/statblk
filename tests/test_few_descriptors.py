@@ -24,16 +24,17 @@ DISKS, NOFILE = 64, 40
 SETTLE = 1.5
 # How long after the deadline a start may still begin in the deadline case, in seconds: one under way as the deadline's
 # stop came (its process being created, or multiCMD's thread waking: multiCMD stamps start_time once the process exists).
-# The helper frees the descriptors only RELEASE_AFTER (6.0, refresh_few_descriptors.py) past the deadline, so a start that
+# The helper frees the descriptors only RELEASE_AFTER (7.5, refresh_few_descriptors.py) past the deadline, so a start that
 # the deadline's stop did not stop begins no sooner than that: with the stop made a no-op, every start that waited began
 # that late or later (the case then fails; checked at full speed). With the stop in place none began after the deadline in
 # 72 runs at 1/8 of a CPU each (the latest began 1.0 s before it: the starts that can come as the refresh begins), nor in 24
 # runs at 1/16. At 1/32 (Python 3.9), with LATE 1.0 (RELEASE_AFTER 1.5, -t 1), this file's first case failed in 3 of 24
 # runs in 1.71's first fix round (in one, three starts under way at the deadline began 1.2, 2.4 and 3.3 s after it; in two
 # the starved refresh left no start waiting) and in 4 of 24 in the second (starts 1.1 to 2.8 s after it). 4.0 s is past
-# the latest of those (3.3 s), and 2.0 s under RELEASE_AFTER. A load nothing here has met (the worst on this host is about
-# 1/7).
-LATE = 4.0
+# the latest of those (3.3 s). 4.0 s left 0.7 s over it, which a host a little slower than 1/32 would eat (a correct build
+# then failed "a start began long after the deadline"): 5.0 s is 1.5 times that latest start, and 2.5 s under
+# RELEASE_AFTER. A load nothing here has met (the worst on this host is about 1/7).
+LATE = 5.0
 # where multiCMD's starts cannot wait (a glibc Python without _ctypes, its own limit since 1.81), a start past the limit
 # fails at once instead: nothing is left waiting for the refresh to stop
 needs_starts_that_wait = pytest.mark.skipif(
@@ -46,7 +47,8 @@ DEFAULTS = dict(disks=DISKS, nofile=NOFILE, hang=False, release=False, delay=0, 
 def _refresh(tmp_path, **args):
     """The helper's answer for one refresh: args are the helper's (see its docstring), the rest is set here."""
     args = dict(DEFAULTS, root=os.path.dirname(HERE), work=str(tmp_path), **args)
-    # the run takes up to 12 s (the deadline case: its 3 s and RELEASE_AFTER); 120 s is for a host busy with other test runs
+    # the run takes up to 14 s (the deadline case: its 3 s, RELEASE_AFTER and 1.0 s after it); 120 s is for a host busy with
+    # other test runs
     done = subprocess.run([sys.executable, os.path.join(HERE, "refresh_few_descriptors.py"), json.dumps(args)],
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=120)
     assert done.returncode == 0, done.stderr
@@ -81,13 +83,18 @@ def test_a_start_waiting_for_a_descriptor_at_the_deadline_is_stopped_reads_unkno
     # 0.1 s, and a starved host that let a gap reach it would stop them and free their descriptors (not seen, only
     # suspected as the cause of 1.71's fix round's "no start waiting"): 3 s is 30 times their gap, where 1 s was 10
     # times. after=1.0: the starts that waited are watched for 1.0 s once the helper has freed the descriptors, five times
-    # the 0.19 s a start under way took to finish starting (SETTLE).)
+    # the 0.19 s that the latest start under way took to finish starting after the return, measured at 1/8 of a CPU (see
+    # SETTLE's comment; SETTLE itself is 1.5 s).)
     answer = _refresh(tmp_path, timeout=3, mounted_only=False, hang="chatty", release=True, after=1.0)
     assert answer["deadline"] is not None, "the deadline's stop did not come, with smartctl still running at it"
     never = _never_started(answer)
     after, deadline, cells = answer["after"], answer["deadline"], answer["cells"]
     in_time = {disk for disk, task in after.items() if task["start_time"] is not None and task["start_time"] <= deadline}
     assert in_time
+    # the release killed every stand-in that started by the deadline (a kill that fails is not counted): else no
+    # descriptor came free, no start that waits could begin, and "they do not start" would hold whatever the stop does
+    assert answer["released"] >= len(in_time), "the release killed %d of at least %d stand-ins: this run proves nothing" % (
+        answer["released"], len(in_time))
     # the deadline's stop stops exactly the ones that had not started by it, and nothing stops the others
     assert {disk: task["stopped"] for disk, task in answer["at_return"].items()} == {
         disk: task["start_time"] is None or task["start_time"] > deadline for disk, task in after.items()}

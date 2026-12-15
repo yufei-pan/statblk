@@ -23,7 +23,9 @@ CELLS = {disk[5:]: "OK" for disk in DISKS}
 def four_disks(monkeypatch, tmp_path):
     """Four fake disks, each with a stand-in smartctl that leaves a marker file as it starts (the disk's name, in the
     directory the fixture returns), waits for as long as the file `hold` (beside that directory) exists, and answers
-    PASSED after `sleep 0.3`. The real find_stuck_smartctl stays: it is what these tests are about."""
+    PASSED after `sleep 0.3`: B's scan removes the hold and its second scan follows at once, so 0.3 s keeps A's stand-ins
+    running for it, and is short against the tests' 30 s. The real find_stuck_smartctl stays: it is what these tests are
+    about."""
     ready = tmp_path / "ready"
     ready.mkdir()
     smartctl = tmp_path / "smartctl"
@@ -66,7 +68,9 @@ def test_a_call_while_another_reads_its_smartctl_reads_ok(four_disks, monkeypatc
 
     def find_stuck_smartctl(older_than):
         if threading.current_thread().name == "B":
-            met.append(real_find_stuck_smartctl(0) if os.path.isdir("/proc/self") else set(DISKS))  # no /proc: no scan
+            # without /proc nothing can be scanned: the stand-in answer (every disk) makes the assertion below true by
+            # construction, so it is not made there
+            met.append(real_find_stuck_smartctl(0) if os.path.isdir("/proc/self") else set(DISKS))
             hold.unlink()
         return real_find_stuck_smartctl(older_than)
     monkeypatch.setattr(statblk, "find_stuck_smartctl", find_stuck_smartctl)
@@ -76,6 +80,12 @@ def test_a_call_while_another_reads_its_smartctl_reads_ok(four_disks, monkeypatc
         answers[label] = _cells(statblk.get_drives_info(output="NAME,SMART", timeout=timeout))
     a = threading.Thread(target=call, args=("A",), name="A")
     b = threading.Thread(target=call, args=("B",), name="B")
+
+    def release():
+        try:
+            hold.unlink()  # B's scan did, unless B never got that far
+        except FileNotFoundError:
+            pass
     try:
         a.start()
         for _ in range(600):
@@ -84,15 +94,19 @@ def test_a_call_while_another_reads_its_smartctl_reads_ok(four_disks, monkeypatc
             time.sleep(0.05)
         assert any(ready.iterdir()), "none of A's smartctl started within 30 s: this run proves nothing"
         b.start()
+        for _ in range(1200):  # up to 60 s: B's scan removes the hold, or B has ended without reaching it
+            if not hold.exists() or not b.is_alive():
+                break
+            time.sleep(0.05)
+        release()  # a B that ended early must not keep A's stand-ins for their 60 s
         a.join(60)
         b.join(60)
     finally:
-        try:
-            hold.unlink()  # B's scan did, unless B never got that far
-        except FileNotFoundError:
-            pass
+        release()
     assert answers == {"A": CELLS, "B": CELLS}
-    assert len(met) == 1 and set(DISKS) & met[0], "B's scan did not meet A's smartctl running: %s" % met
+    assert len(met) == 1
+    if os.path.isdir("/proc/self"):  # without /proc the scan is not made and met is the stand-in answer
+        assert set(DISKS) & met[0], "B's scan did not meet A's smartctl running: %s" % met
 
 
 @pytest.mark.parametrize("timeout", [None, 30], ids=["no timeout", "a timeout"])
