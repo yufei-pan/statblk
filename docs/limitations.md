@@ -53,3 +53,18 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: someone hits one of them, or multiCMD changes C311 or C312.
 - Approved: chief's decision, 2026-11-30 (C325), not the user's words: one entry citing multiCMD's C311 and C312, with
   `-w` and lsblk without libudev folded in.
+
+### A stuck smartctl of an earlier run is not found at `--timeout 0`
+- Kind: deferred (1.72)
+- What the operator sees: `statblk -t 0` knows only the smartctl that an earlier refresh of the same process stopped (1.71).
+  One that an earlier run (cron, another statblk) or another tool left stuck in uninterruptible I/O on a disk that this run
+  does not read (`-M`, a `-D` pattern) is not found, so each run starts one more beside it. With a `--timeout`, a smartctl
+  older than it is found, whoever started it. The README says so.
+- Why: at no limit there is no age to tell a stuck smartctl by, and asking for every smartctl would read another tool's
+  passing one as stuck (what 1.71 as built did to two calls at once). Found by 1.71's fix round, as the part of the old `-t 0`
+  gap that a record of this process's own stops cannot reach; the same since 1.58, which turned the check off at `-t 0`.
+- Plan (1.72): at `--timeout 0` also ask for a smartctl of another process older than the default `--timeout` (2 s), so a stuck
+  one of an earlier run is found as at any `--timeout`; first measure how long a healthy `smartctl -n standby -H` takes on a
+  busy disk, to see whether 2 s misreads one. If it does, ask the user whether to leave it a known limitation.
+- Revisit when: 1.72, started right after 1.71 is released.
+- Noted: 2026-12-14, 1.71's fix round (f171sb); a deferral, not asked.
