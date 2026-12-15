@@ -42,7 +42,7 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
     reads blank (`UUID` and `LABEL` too where /dev/disk has no links) and `-F` hides it, where 1.67's `sudo lsblk`
     read them from the disk. EL 7 to 9, Ubuntu and Debian link libudev, which answers from udev's records whoever runs
     `lsblk`.
-- Why: statblk takes its sudo from the embedded multiCMD 1.75, which signs in with `sudo -v` and then, on a terminal
+- Why: statblk takes its sudo from the embedded multiCMD (1.75 and later), which signs in with `sudo -v` and then, on a terminal
   or where `sudo -v` failed, runs each command as `sudo -n`; telling "would ask" from "would not" takes running sudo
   without `-n`, which hangs where nobody can answer, and `-n` is what sudo 1.9.9 counts (C311, C312). A refresh signs
   in once, so `-w` does once a refresh.

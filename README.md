@@ -24,7 +24,7 @@ Optional shell tab completion:
 pip install 'statblk[completion]'
 ```
 
-Requires **Python 3.6+**. statblk carries a copy of [multiCMD](https://pypi.org/project/multiCMD/) (1.75): an installed multiCMD is used when it is at least as new, the copy otherwise.
+Requires **Python 3.6+**. statblk carries a copy of [multiCMD](https://pypi.org/project/multiCMD/) (1.83): an installed multiCMD is used when it is at least as new, the copy otherwise.
 
 ## Quick start
 
@@ -170,6 +170,10 @@ Uses sysfs, `/proc/self/mountinfo`, `lsblk`, and optionally `smartctl`.
 ### macOS
 
 Uses `diskutil` and `mount`, found in `/usr/sbin` and `/sbin` too when `PATH` lacks them (cron's does). READ and WRITE are blank (`null` in `-J`): macOS has no per-device throughput to read, so `-A` filters nothing. APFS snapshot nodes such as the sealed system volume (`disk3s1s1` on `/`) are listed. Every device is listed, mounted or not, except one whose size reads 0 (shown with `--show_zero_size_devices`). `DISCARD` is `diskutil`'s `Solid State`.
+
+## Upgrading to 1.69 from 1.68
+
+- The embedded multiCMD is now 1.83. With more disks than the open-file limit lets smartctl run for at once (about 200 at the usual `ulimit -n` of 1,024), 1.68 read `UNKNOWN` for the rest (`--check` exited 3); now each runs as others end, and one that has not answered by `--timeout` reads `TIMEOUT` (`--check` exits 1), as a slow smartctl does: raise `-t` or `ulimit -n` there.
 
 ## Upgrading to 1.68 from 1.67
 
