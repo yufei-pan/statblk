@@ -1086,16 +1086,16 @@ def test_linux_mounts_that_could_not_be_read_are_named_and_unknown(monkeypatch, 
     assert err == NO_MOUNTINFO.format(tmp_path / "gone")
 
 
-@pytest.mark.parametrize("fstype, options, expected", [
-    ("iso9660", "ro", (0, [], "", "")),  # an install server's image, on a loop device
-    ("squashfs", "ro", (0, [], "", "")),
-    ("ext4", "ro", (1, ["loop0"], "T\n", "")),  # one that can be written: mounted read-only or not, full is full
-], ids=["iso9660", "squashfs", "ext4"])
-def test_linux_an_image_that_nobody_can_write_has_no_use_to_judge(monkeypatch, capsys, tmp_path, fstype, options, expected):
+@pytest.mark.parametrize("fstype, expected", [
+    # an install server's image on a loop device; udf: Windows' installation ISO; cd9660 and devfs are macOS's names
+    *((fstype, (0, [], "", "")) for fstype in ("iso9660", "udf", "squashfs", "erofs", "cramfs", "cd9660", "devfs")),
+    ("ext4", (1, ["loop0"], "T\n", "")),  # one that can be written: mounted read-only or not, full is full
+])
+def test_linux_an_image_that_nobody_can_write_has_no_use_to_judge(monkeypatch, capsys, tmp_path, fstype, expected):
     # Such a filesystem is made full: 100% used is all it can be. Up to 1.72 a mounted ISO made every --check exit 1.
     run = _linux(monkeypatch, tmp_path, "/dev/none")
     with open(str(tmp_path / "mountinfo"), "a") as mountinfo:
-        mountinfo.write("120 99 7:0 / /srv/image %s,relatime - %s /dev/loop0 %s\n" % (options, fstype, options))
+        mountinfo.write("120 99 7:0 / /srv/image ro,relatime - %s /dev/loop0 ro\n" % fstype)
     monkeypatch.setattr(statblk, "get_blocks", lambda: ["/dev/sda", "/dev/sda1", "/dev/sdb", "/dev/sdb1", "/dev/loop0"])
 
     def usage(mountpoint, *a, **k):
@@ -1104,3 +1104,6 @@ def test_linux_an_image_that_nobody_can_write_has_no_use_to_judge(monkeypatch, c
     assert _run(monkeypatch, capsys, ["--check"] + argv, run, usage=usage) == expected
     _code, [table], _out, _err = _run_tables(monkeypatch, capsys, ["-o", "NAME,FSUSE%"] + argv, run, usage=usage)
     assert ["loop0", "100%" if fstype == "ext4" else "N/A"] in table
+    # asked for alone, it leaves nothing to judge
+    alone = (1, ["loop0"], "T\n", "") if fstype == "ext4" else (3, [], "", _no_value("FSUSE%"))
+    assert _run(monkeypatch, capsys, ["--check", "-x", "SMART", "-D", "loop0"] + argv, run, usage=usage) == alone

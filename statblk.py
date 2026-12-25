@@ -331,7 +331,7 @@ def debug_exc(context, exc):
 		traceback.print_exc()
 
 def compile_filter_pattern(filter_patterns, status=2):
-	"""Compile CLI filter patterns into one regex. One that is none ends the program with status, and says why on stderr.
+	"""Compile CLI filter patterns into one regex. One that is not valid ends the program with status, and says why on stderr.
 
 	>>> p = compile_filter_pattern(['sda', 'nvme'])
 	>>> bool(p.search('sda1'))
@@ -558,12 +558,15 @@ _HUNG_STATVFS = {}
 # known to hang adds nothing). Network mounts add their round trip (not measured here).
 STATVFS_MIN_WAIT = 0.5
 
+class CoveredMount(OSError):
+	"""Another filesystem answers at the mount's path: one mounted over it, or it was unmounted since the mounts were read."""
+
 def _statvfs(mountpoint, dev):
-	"""os.statvfs of the filesystem of device number dev (None: whichever is there). It goes by the path, so where another
-	filesystem is mounted over that one it would answer for the other: an OSError then."""
+	"""os.statvfs of the filesystem of device number dev (None: whichever is there). It goes by the path, so it would answer
+	for another filesystem that is there instead: CoveredMount then."""
 	st = os.statvfs(mountpoint)
 	if dev is not None and os.stat(mountpoint).st_dev != dev:
-		raise OSError(f"another filesystem is mounted over the one at {mountpoint}")
+		raise CoveredMount(f"another filesystem is at {mountpoint}")
 	return st
 
 def _statvfs_with_timeout(mountpoint, timeout, dev=None):
@@ -626,15 +629,18 @@ def get_statvfs_use_size(mountpoint, timeout=None, dev=None):
 
 def macos_use_size(usage, space):
 	"""usage (get_statvfs_use_size's), or the same from space, diskutil's (total, free) bytes of the volume, where statvfs's
-	total is short of it by 2^32 blocks or more: macOS's statvfs counts blocks in 32 bits, so a volume over 16 TiB at 4 KiB a
-	block reads 16 TiB less (measured on macOS 26 with its Python 3.9.6: an empty one of 20 TiB read 4 TiB, 94% used).
+	total is short of it by 2^32 blocks, or a multiple of that: macOS's statvfs counts blocks in 32 bits, so a volume over
+	16 TiB at 4 KiB a block reads 16 TiB less (measured on macOS 26 with its Python 3.9.6: an empty one of 20 TiB read 4 TiB,
+	94% used). Short by any other figure is no such count: diskutil's is the whole container's, and a volume can have a quota.
 
 	>>> macos_use_size((1000, 350, 650), (1000, 650)), macos_use_size((1000, 350, 650), None)
 	((1000, 350, 650), (1000, 350, 650))
-	>>> macos_use_size((4397837000000, 4098800000000, 299000000000), (21990022799360, 21987870756864))
+	>>> macos_use_size((4397836754944, 4098847424512, 298989330432), (21990022799360, 21987870756864))
 	(21990022799360, 2152042496, 21987870756864)
+	>>> macos_use_size((10 ** 12, 10 ** 12, 0), (4 * 10 ** 12, 3 * 10 ** 12))  # a quota of 1 TB in a container of 4, used up
+	(1000000000000, 1000000000000, 0)
 	"""
-	if space and space[0] - usage[0] >= 2 ** 32 * 512:  # (512 bytes: the smallest block)
+	if space and space[0] > usage[0] and (space[0] - usage[0]) % (2 ** 32 * 512) == 0:  # (512 bytes: the smallest block)
 		total, free = space
 		return total, total - free, free
 	return usage
@@ -724,23 +730,26 @@ def parse_mountinfo_line(line):
 def lost_disks(mount_table, block_devices):
 	"""The devices whose disk has left the system (a dead NVMe controller, a drive its HBA dropped, a pulled USB disk).
 	- A device of mount_table (parseMount) that the kernel says a disk holds, and that neither sysfs (block_devices:
-	  get_blocks) nor /dev has. Not one with a /dev node that sysfs does not list (GPFS's), nor one of /dev/mapper's, which
-	  stay while they are mounted.
-	- A device-mapper or md device (LVM, LUKS, RAID) made on one: it stays, and so does its link to the disk in
-	  /sys/class/block/<device>/slaves, which then leads nowhere.
-	None where sysfs lists no device at all (a container without it): it was not asked, so it did not say that one is gone."""
+	  get_blocks) nor /dev has. Not one with a /dev node that sysfs does not list (GPFS's), nor one whose source is not
+	  directly in /dev (/dev/mapper's devices stay while they are mounted), nor btrfs's /dev/root: a kernel that mounts its
+	  root itself writes that, and btrfs's number does not say which disk it is.
+	- A device-mapper or md device (LVM, LUKS, RAID) that holds one, or holds a device that does: it stays, and so does its
+	  link to the disk in /sys/class/block/<device>/slaves, which then leads nowhere. (An md array that has dropped the disk,
+	  as mdadm's udev rule makes a redundant one do, has no such link.)
+	Empty where sysfs lists no device at all (a container without it): it was not asked, so it did not say that one is gone."""
 	if not block_devices:
 		return set()
 	lost = {device for device, entries in mount_table.items()
-		if any(entry.DEV is not None or entry.FSTYPE == 'btrfs' for entry in entries)
+		if any(entry.DEV is not None or (entry.FSTYPE == 'btrfs' and device != '/dev/root') for entry in entries)
 		and os.path.dirname(device) == '/dev' and device not in block_devices and not os.path.exists(device)}
-	for device in block_devices:
-		slaves = os.path.join('/sys/class/block', os.path.basename(device), 'slaves')
+	def holds_lost(device):
+		disk = get_partition_parent_name(device) or device  # a partition (md0p1) has no slaves of its own
+		slaves = os.path.join('/sys/class/block', os.path.basename(disk), 'slaves')
 		try:
-			if not all(os.path.exists(os.path.join(slaves, disk)) for disk in os.listdir(slaves)):
-				lost.add(device)
+			return any(not os.path.exists(os.path.join(slaves, name)) or holds_lost('/dev/' + name) for name in os.listdir(slaves))
 		except OSError:
-			pass  # a partition has none, and neither has macOS
+			return False  # macOS
+	lost.update(device for device in block_devices if holds_lost(device))
 	return lost
 
 def _real_device(source):
@@ -1133,8 +1142,8 @@ def keep_fstype(device_name, fstype, formated_only, show_squashfs):
 	return show_squashfs or not is_squashfs_loop(device_name, fstype)
 
 # Always 100% used, so there is no space to run out of: images, written once by the tool that makes them (macOS calls ISO 9660
-# cd9660), and macOS's /dev.
-ALWAYS_FULL_FSTYPES = {'iso9660', 'cd9660', 'squashfs', 'erofs', 'cramfs', 'devfs'}
+# cd9660; udf is Windows' and DVDs' images, and the rare disc or stick that is written to), and macOS's /dev.
+ALWAYS_FULL_FSTYPES = {'iso9660', 'cd9660', 'udf', 'squashfs', 'erofs', 'cramfs', 'devfs'}
 
 def df_use_percent(used_bytes, avail_bytes):
 	"""FSUSE% like GNU df Use%: used / (used + avail for non-root), rounded
@@ -1293,8 +1302,8 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 					filter_patterns=None,invert_match=False,match_devname_only=False,timeout=None,
 					debug=False,cut=None,unanswered=None):
 	"""Rows of the table, header first. unanswered: a dict that gets, for each command that did not answer in full
-	('diskutil', 'mount', 'lsblk'; see CUT_WHAT), its return code. `mount` (macOS; on Linux None, where
-	/proc/self/mountinfo could not be read) is always recorded, `diskutil` when a column it fills is collected, `lsblk`
+	('diskutil', 'mount', 'lsblk'; see CUT_WHAT), its return code. `mount` is always recorded (on
+	Linux as None, where /proc/self/mountinfo could not be read), `diskutil` when a column it fills is collected, `lsblk`
 	only when FSTYPE, UUID, MODEL or SERIAL is collected, or -F. 124 the timeout stopped it (or it was still running at the
 	deadline), 127 not found, any other it failed. cut: a list that gets the name of each command the timeout stopped (as
 	in 1.62; unanswered has them too).
@@ -1303,7 +1312,8 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 	a zero size, a blank FSTYPE whose source did not answer in full is not "no filesystem", and throughput not read
 	(macOS has none to read) is not idle. Such a row stays, with SIZE, FSTYPE, READ or WRITE blank. A pattern is matched
 	against what was read, so it can still drop a row whose value was not. A mount whose statvfs failed stays
-	too, with SIZE blank and FSUSE% ERROR (one that hung: TIMEOUT).
+	too, with SIZE blank and FSUSE% ERROR (one that hung: TIMEOUT). One that another mount covers (Linux, a filesystem on a
+	listed disk, not btrfs) has SIZE blank and FSUSE% N/A.
 
 	A mounted filesystem whose disk has left the system (lost_disks) has its row too, with SMART UNKNOWN: its FSUSE% is
 	what the kernel remembers. A volume on such a disk reads UNKNOWN too.
@@ -1514,10 +1524,15 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 					usage = get_statvfs_use_size(device_properties['MOUNTPOINT'], timeout=statvfs_wait,
 						dev=mount_entry.DEV if listed else None)  # (GPFS's number is not a listed device's)
 					not_read = 'TIMEOUT'  # statvfs gave no answer in time
+				except CoveredMount as e:
+					debug_exc('statvfs', e)
+					usage, not_read = None, 'N/A'  # out of reach: no use to judge, and no fault
 				except Exception as e:
 					debug_exc('statvfs', e)
 					usage, not_read = None, 'ERROR'  # statvfs answered with an error
 				if usage is None:
+					if idle and not_read == 'N/A':
+						continue
 					# A hung or failing mount: always show it, it's what you'd want to see (-A too). No size was read,
 					# which is not a size of 0, so the row stays and FSUSE% says why it has no number.
 					device_properties['SIZE'] = ''
@@ -1657,7 +1672,7 @@ def nothing_to_check(table, filters):
 	"""Why --check could judge nothing from `table` (get_drives_info's rows, header first; empty when no output field
 	is valid), after the `filters` named on the command line: no checked column (-x leaves out both, which is also the
 	only way to be left no valid output field), no data row, or no row with a value in a checked column (an unmounted
-	loop, zram or device-mapper device has no FSUSE% and no SMART). The table decides, whatever the filters are or what
+	loop, zram or device-mapper device has no FSUSE% and no SMART; FSUSE% N/A is none). The table decides, whatever the filters are or what
 	their patterns match; the filters are named only to say why. A check of nothing is not a healthy one: each reason
 	makes a run that looks healthy "could not tell" (3). A row with a checked value is judged, so a run with one has
 	no reason here; one with none has no problem or unknown either (a blank SMART is healthy, a blank FSUSE% unread).
@@ -1683,7 +1698,7 @@ def nothing_to_check(table, filters):
 	if len(table) == 1:
 		reasons.append(f"no row is left to judge after the filters ({', '.join(filters)})" if filters
 			else "no block device is listed or shown")
-	elif checked and not any(row[header.index(field)] for row in table[1:] for field in checked):
+	elif checked and all(row[header.index(field)] in ('', 'N/A') for row in table[1:] for field in checked):
 		reasons.append(f"no row holds a value in {' or '.join(checked)}")
 	return reasons
 
@@ -1744,13 +1759,13 @@ def main():
 	parser.add_argument('-B','-bo','--best_only', help="Show only shortest mount point for each device", action="store_true")
 	parser.add_argument('-A','-ao','--active_only', help="Show only active devices (read/write activity since boot on the first query, during the last interval on later watch refreshes; a device that /sys/class/block stops listing for one refresh starts over with its since-boot average when it returns); rows with no throughput to read (macOS, -P) and mounts that fail (FSUSE%% ERROR or TIMEOUT) stay", action="store_true")
 	parser.add_argument('-R','--full', help="Show full device information, do not collapse drive info when length > console length", action="store_true")
-	parser.add_argument('-P','--pseudo', help="Include pseudo file systems as well (tmpfs / nfs / cifs etc.)", action="store_true")
+	parser.add_argument('-P','--pseudo', help="Include file systems that are on no block device as well (tmpfs / nfs / cifs / zfs etc.)", action="store_true")
 	parser.add_argument('-o','--output', help="Specify which output columns to print.Use comma to separate columns. default: all available", default="all", type=str)
 	parser.add_argument('-x','--exclude', help="Specify which output columns to exclude.Use comma to separate columns. default: none", default="", type=str)
 	parser.add_argument('-t','--timeout', help="Set command timeout in seconds (default: 2; 0: no limit, but a disk reads TIMEOUT while another process's smartctl on it has run over 60 s)", default=2, type=float)
 	parser.add_argument('-w','--watch', metavar='SECONDS', type=float, default=None,
 						help="Repeat output every SECONDS (watch mode). Equivalent to a trailing integer positional.")
-	parser.add_argument('--check', help="Health check: print the rows that need attention, and exit 1 if one has a problem (SMART failing, FSUSE%% >= --max_use, hung mount), else 3 if one could not be checked (SMART unreadable, FSUSE%% ERROR), if nothing could be (-x leaves out FSUSE%% and SMART, or the filters leave no row, or no block device is listed, or no row holds a value in FSUSE%% or SMART: said on stderr), or if a command that can hide what is checked did not answer in full (named on stderr); when all is healthy, print nothing (-j: the header row, -J: []) and exit 0", action="store_true")
+	parser.add_argument('--check', help="Health check: print the rows that need attention, and exit 1 if one has a problem (SMART failing, FSUSE%% >= --max_use, hung mount), else 3 if one could not be checked (SMART unreadable, FSUSE%% ERROR), if nothing could be (-x leaves out FSUSE%% and SMART, or the filters leave no row, or no block device is listed, or no row holds a value in FSUSE%% or SMART: said on stderr), or if a command that can hide what is checked did not answer in full, or the mounts could not be read (named on stderr); when all is healthy, print nothing (-j: the header row, -J: []) and exit 0", action="store_true")
 	parser.add_argument('--max_use', metavar='PCT', type=int, default=90, help="FSUSE%% at or above which --check reports a filesystem (default: 90)")
 	parser.add_argument('--sudo', help="Run smartctl as root with sudo, needed for SMART on many systems: one sudo -v a refresh; lsblk, diskutil and mount run as you. Where sudo cannot ask for a password (cron), run as root or as a user whose sudo rules are all NOPASSWD", action="store_true")
 	parser.add_argument('--show_zero_size_devices', help="Show devices with zero size", action="store_true")
@@ -1853,8 +1868,9 @@ def main():
 					results = drop_empty_columns(results)
 				# JSON output is already escaped by json.dumps; the table is not.
 				safe_rows = [[printable(str(value)) for value in row] for row in results]
-				# cut to the width only of a terminal it is written to: multiCMD would take stdin's for a pipe
-				table = multiCMD.pretty_format_table(safe_rows,full=args.full or not terminal)
+				# cut to the width only of a terminal it is written to (multiCMD would take stdin's for a pipe), or where a
+				# program that shows it on one says so by COLUMNS (watch)
+				table = multiCMD.pretty_format_table(safe_rows,full=args.full or not (terminal or os.environ.get('COLUMNS')))
 				if print_period > 0:
 					header = f"Every {print_period:g}s on {socket.gethostname()}: {time.strftime('%Y-%m-%d %H:%M:%S')}"
 					clear = '\033[H\033[J' if redraw else ''

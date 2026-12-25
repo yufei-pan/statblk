@@ -365,12 +365,16 @@ statblk.main()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal")
-@pytest.mark.parametrize("to, whole", [("pipe", True), ("terminal", False)])
-def test_a_table_is_cut_to_the_terminals_width_only_on_a_terminal(to, whole):
+@pytest.mark.parametrize("to, argv, columns, whole", [
+    ("pipe", [], {}, True), ("terminal", [], {}, False), ("terminal", ["-R"], {}, True),
+    ("pipe", [], {"COLUMNS": "40"}, False),  # `watch statblk`: watch reads a pipe, and says how wide its screen is
+], ids=["pipe", "terminal", "terminal -R", "watch"])
+def test_a_table_is_cut_to_the_terminals_width_only_on_a_terminal(to, argv, columns, whole):
     # `statblk | grep SERIAL` in a 40-column terminal: stdin is the terminal, and up to 1.72 its width cut the table in the
     # pipe, so grep missed a disk that was there.
     import fcntl
     import pty
+    import select
     import struct
     import termios
     try:
@@ -380,9 +384,14 @@ def test_a_table_is_cut_to_the_terminals_width_only_on_a_terminal(to, whole):
     try:
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 40, 0, 0))
         env = {name: value for name, value in os.environ.items() if name != "COLUMNS"}
-        done = subprocess.run([sys.executable, "-c", _A_WIDE_TABLE, str(ROOT)], stdin=slave, env=env,
+        env.update(columns)
+        done = subprocess.run([sys.executable, "-c", _A_WIDE_TABLE, str(ROOT)] + argv, stdin=slave, env=env,
                               stdout=subprocess.PIPE if to == "pipe" else slave, stderr=subprocess.PIPE, timeout=60)
-        out = done.stdout if to == "pipe" else os.read(master, 65536)
+        out = done.stdout or b""
+        # what the child wrote is there once it has ended (a loaded host may need a moment), and nothing ends the reading:
+        # this process has the terminal open too
+        while to == "terminal" and select.select([master], [], [], 1 if out else 10)[0]:
+            out += os.read(master, 65536)
     finally:
         os.close(master)
         os.close(slave)

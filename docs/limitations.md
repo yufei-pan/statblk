@@ -13,11 +13,12 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
     one that keeps printing, which `--timeout` never stops: it counts from the last output).
   - A second one now and then: `-w` refreshes under `--sudo` that come faster than sudo starts smartctl; a smartctl that
     started late under the open-file limit and was stopped younger than `--timeout`; a `/proc` scan that ran out of file
-    descriptors; a library caller's call at `-t 0` within 60 s of one that left it (the call waits for the new one with
-    no limit).
+    descriptors; a library caller's call at `-t 0` within 60 s of one that left a stuck one (it starts another, and waits
+    for that one with no limit).
   - The other way round: at `-t 0`, another process's healthy smartctl older than 60 s makes its disk read `TIMEOUT`, so
-    `--check` exits 1 (the default `-t 2` has done so past 2 s since 1.58).
-- The way out, on Linux: run statblk as root on the host, or as a user in the group that `hidepid`'s `gid=` names.
+    `--check` exits 1, where 1.70 and 1.71 read the disk's own answer (the default `-t 2` has done so past 2 s since 1.58).
+- The way out on Linux, for `hidepid` and containers: run statblk as root on the host, or (`hidepid`) as a user in the
+  group that its `gid=` names.
 - Why: nothing makes `/proc` show what the kernel hides. A record of the smartctls that a refresh could not end (1.71) kept
   the narrow cases to one, but three reviews found faults in it, and 1.72 took it out. At `-t 0` nothing else tells a
   stuck smartctl from a slow one: 60 s is smartmontools' limit for a SCSI command and the kernel's for an NVMe admin one.
