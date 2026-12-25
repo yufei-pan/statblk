@@ -736,8 +736,9 @@ def parse_darwin_mount_line(line):
 
 def parseMount(timeout=0, unanswered=None):
 	"""Map device -> [MountEntry]. timeout: seconds macOS's `mount` may go without output (0: no limit).
-	unanswered: a dict that gets 'mount': macOS's `mount`'s return code when it did not answer in full (124: the
-	timeout stopped it; 127: not found; any other: it failed). What it printed is still read."""
+	unanswered: a dict that gets 'mount' when the mounts could not be read in full: macOS's `mount`'s return code (124:
+	the timeout stopped it; 127: not found; any other: it failed), or None on Linux, where /proc/self/mountinfo could not
+	be read. What was read is still used."""
 	mount_table = defaultdict(list)
 	def add(parsed):
 		# Skip autofs triggers: stat-ing them mounts the target (df skips them
@@ -760,6 +761,8 @@ def parseMount(timeout=0, unanswered=None):
 				add(parse_mountinfo_line(line))
 	except Exception as e:
 		debug_exc('parseMount', e)
+		if unanswered is not None:
+			unanswered['mount'] = None
 	return mount_table
 
 def get_blocks():
@@ -1233,8 +1236,8 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 					filter_patterns=None,invert_match=False,match_devname_only=False,timeout=None,
 					debug=False,cut=None,unanswered=None):
 	"""Rows of the table, header first. unanswered: a dict that gets, for each command that did not answer in full
-	('diskutil', 'mount', 'lsblk'; see CUT_WHAT), its return code. `mount` (macOS) is always recorded, `diskutil` when a
-	column it fills is collected, `lsblk` only when FSTYPE, UUID, MODEL or SERIAL is collected, or -F. 124 the timeout
+	('diskutil', 'mount', 'lsblk'; see CUT_WHAT), its return code. `mount` (macOS; on Linux None, where
+	/proc/self/mountinfo could not be read) is always recorded, `diskutil` when a column it fills is collected, `lsblk` only when FSTYPE, UUID, MODEL or SERIAL is collected, or -F. 124 the timeout
 	stopped it (or it was still running at the deadline), 127 not found, any other it failed. cut: a list that gets the
 	name of each command the timeout stopped (as in 1.62; unanswered has them too).
 
@@ -1625,8 +1628,11 @@ def nothing_to_check(table, filters):
 
 def cut_note(command, timeout, returncode=TIMEOUT_RETURNCODE):
 	"""The stderr line for a command that did not answer in full (see CUT_WHAT), by its return code: 124 stopped by
-	--timeout (or still running at the deadline), 127 not found, any other failed.
+	--timeout (or still running at the deadline), 127 not found, any other failed; None: 'mount' on Linux, which is no
+	command there (parseMount).
 
+	>>> cut_note('mount', 2, None)
+	'/proc/self/mountinfo could not be read: mounted filesystems may be missing, or listed with no MOUNTPOINT or FSUSE%.'
 	>>> cut_note('mount', 0.5)
 	'mount was stopped by -t 0.5 before it finished: mounted filesystems may be missing, or listed with no MOUNTPOINT or FSUSE%. A larger -t gives it longer.'
 	>>> cut_note('lsblk', 2, 127)[:53]
@@ -1634,6 +1640,8 @@ def cut_note(command, timeout, returncode=TIMEOUT_RETURNCODE):
 	>>> cut_note('mount', 2, 1)
 	'mount failed (exit 1): mounted filesystems may be missing, or listed with no MOUNTPOINT or FSUSE%.'
 	"""
+	if returncode is None:
+		return f"{MOUNTINFO_PATH} could not be read: {CUT_WHAT[command]}."
 	if returncode == TIMEOUT_RETURNCODE:
 		return f"{command} was stopped by -t {timeout:g} before it finished: {CUT_WHAT[command]}. A larger -t gives it longer."
 	if returncode == NOT_FOUND_RETURNCODE:
@@ -1739,11 +1747,11 @@ def main():
 	told = set()  # the commands whose note was printed
 	# --check: the checked columns a command that did not answer in full (stopped by --timeout, not found or failed) can
 	# hide. A filter drops a row only on a value that was read (get_drives_info), so such a command hides a check only
-	# where its answer is the check's input: mount lists the mounted filesystems (their FSUSE%, and with -M the rows),
-	# and a pattern (not -D) matches any cell it fills.
+	# where its answer is the check's input: mount lists the mounted filesystems (their FSUSE%, with -M the rows, and on
+	# Linux those whose disk is gone: lost_disks), and a pattern (not -D) matches any cell it fills.
 	patterns = bool(args.filter_patterns) and not args.match_devname_only
 	def cut_hides(command):
-		if patterns or (command == 'mount' and args.mounted_only):
+		if patterns or (command == 'mount' and (args.mounted_only or not IS_DARWIN)):
 			return set(CHECK_FIELDS)
 		return {'FSUSE%'} if command == 'mount' else set()
 	try:

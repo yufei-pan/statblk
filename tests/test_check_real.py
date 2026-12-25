@@ -1066,3 +1066,20 @@ def test_linux_a_smartctl_that_says_unknown_could_not_tell(monkeypatch, capsys, 
     code, [table], _out, err = _run_tables(monkeypatch, capsys, ["--check", "-t", "2", "-o", "NAME"], run)
     assert (code, err) == (3, "")
     assert [[row[0], row[-1]] for row in table[1:]] == [["sdb", "UNKNOWN"], ["sdb1", "UNKNOWN"]]
+
+
+NO_MOUNTINFO = "{} could not be read: mounted filesystems may be missing, or listed with no MOUNTPOINT or FSUSE%.\n"
+
+
+@pytest.mark.parametrize("argv, failing, expected", [
+    (["--check"], "/dev/none", (3, [])),  # every disk is healthy, and no filesystem's use was judged: up to 1.72 exit 0
+    (["--check", "-x", "FSUSE%"], "/dev/none", (3, [])),  # a filesystem whose disk is gone (SMART UNKNOWN) would not show
+    (["--check"], "/dev/sdb", (1, ["sdb", "sdb1"])),
+    ([], "/dev/none", (0, ["sda", "sda1", "sdb", "sdb1"])),
+], ids=["check", "check without FSUSE%", "check with a problem", "table"])
+def test_linux_mounts_that_could_not_be_read_are_named_and_unknown(monkeypatch, capsys, tmp_path, argv, failing, expected):
+    run = _linux(monkeypatch, tmp_path, failing)
+    monkeypatch.setattr(statblk, "MOUNTINFO_PATH", str(tmp_path / "gone"))  # a chroot with no /proc
+    code, names, _out, err = _run(monkeypatch, capsys, ["-t", "2"] + argv, run)
+    assert (code, names) == expected
+    assert err == NO_MOUNTINFO.format(tmp_path / "gone")
