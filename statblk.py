@@ -708,7 +708,10 @@ def lost_disks(mount_table, block_devices):
 	  get_blocks) nor /dev has. Not one with a /dev node that sysfs does not list (GPFS's), nor one of /dev/mapper's, which
 	  stay while they are mounted.
 	- A device-mapper or md device (LVM, LUKS, RAID) made on one: it stays, and so does its link to the disk in
-	  /sys/class/block/<device>/slaves, which then leads nowhere."""
+	  /sys/class/block/<device>/slaves, which then leads nowhere.
+	None where sysfs lists no device at all (a container without it): it was not asked, so it did not say that one is gone."""
+	if not block_devices:
+		return set()
 	lost = {device for device, entries in mount_table.items()
 		if any(entry.DEV is not None or entry.FSTYPE == 'btrfs' for entry in entries)
 		and os.path.dirname(device) == '/dev' and device not in block_devices and not os.path.exists(device)}
