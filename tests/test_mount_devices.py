@@ -6,6 +6,7 @@ import os
 import pytest
 
 import statblk
+from fakes import redirect_sys_class_block
 from test_check_real import _linux, _run, _run_tables
 
 ROOT = "100 99 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n"
@@ -92,3 +93,28 @@ def test_a_mount_belongs_to_the_device_of_its_number_whatever_its_source_is_call
 def test_a_mount_whose_number_is_not_in_sysfs_belongs_to_its_source(monkeypatch, capsys, tmp_path):
     run = _host(monkeypatch, tmp_path, ROOT, numbers=())
     assert _run(monkeypatch, capsys, ["--check", "-t", "2"], run, usage=FULL) == (1, ["sda1"], "T\n", "")
+
+
+@pytest.mark.parametrize("members, there, expected", [
+    (["sdzz4"], ["sdzz4"], (0, [], "", "")),
+    (["sdzz4"], [], (3, ["dm-0"], "T\n", "")),
+    (["sdzz4", "sdzy4"], ["sdzy4"], (3, ["dm-0"], "T\n", "")),
+], ids=["its disk is there", "its disk is gone", "one of two is gone"])
+def test_a_volume_on_a_disk_that_has_left_the_system_is_unknown(monkeypatch, capsys, tmp_path, members, there, expected):
+    # LVM, LUKS or RAID on a dead disk: the kernel keeps the device, its mount (EL7's line, as LOST's) and its link in
+    # `slaves`, which then leads nowhere. Up to 1.72 its row had a blank SMART, which counts as healthy.
+    line = "90 40 253:0 / /scratch rw,relatime shared:73 - ext4 /dev/mapper/vg-scratch ro,seclabel,stripe=32,data=ordered\n"
+    run = _host(monkeypatch, tmp_path, ROOT + line, numbers=(("8:1", "sda1"), ("253:0", "dm-0")))
+    monkeypatch.setattr(statblk, "get_blocks", lambda: ["/dev/sda", "/dev/sda1", "/dev/sdb", "/dev/sdb1", "/dev/dm-0"])
+    monkeypatch.setattr(statblk, "is_block_device", lambda p: p.startswith(("/dev/sda", "/dev/sdb", "/dev/dm-0")))
+    monkeypatch.setattr(statblk, "get_partition_parent_name", lambda p: p if p.startswith("/dev/dm") else p.rstrip("0123456789"))
+    monkeypatch.setattr(statblk, "has_sysfs_device", lambda disk: not disk.startswith("/dev/dm"))
+    slaves = tmp_path / "sys" / "class" / "block" / "dm-0" / "slaves"
+    slaves.mkdir(parents=True)
+    for name in members:
+        disk = tmp_path / "sys" / "devices" / "block" / name
+        (slaves / name).symlink_to(str(disk))
+        if name in there:
+            disk.mkdir(parents=True)
+    redirect_sys_class_block(tmp_path, monkeypatch)
+    assert _run(monkeypatch, capsys, ["--check", "-t", "2"], run) == expected

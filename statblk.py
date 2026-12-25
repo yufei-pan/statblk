@@ -694,12 +694,22 @@ def parse_mountinfo_line(line):
 	return device_name, MountEntry(mount_point, fstype, numbered or fstype == 'btrfs')
 
 def lost_disks(mount_table, block_devices):
-	"""The devices of mount_table (parseMount) whose disk has left the system under its mounted filesystem (a dead NVMe
-	controller, a drive its HBA dropped, a pulled USB disk): the kernel says a disk holds it, and neither sysfs
-	(block_devices: get_blocks) nor /dev has that disk. Not one with a /dev node that sysfs does not list (GPFS's), nor
-	/dev/mapper's, which stay while they are mounted."""
-	return {device for device, entries in mount_table.items() if any(entry.ON_DISK for entry in entries)
+	"""The devices whose disk has left the system (a dead NVMe controller, a drive its HBA dropped, a pulled USB disk).
+	- A device of mount_table (parseMount) that the kernel says a disk holds, and that neither sysfs (block_devices:
+	  get_blocks) nor /dev has. Not one with a /dev node that sysfs does not list (GPFS's), nor one of /dev/mapper's, which
+	  stay while they are mounted.
+	- A device-mapper or md device (LVM, LUKS, RAID) made on one: it stays, and so does its link to the disk in
+	  /sys/class/block/<device>/slaves, which then leads nowhere."""
+	lost = {device for device, entries in mount_table.items() if any(entry.ON_DISK for entry in entries)
 		and os.path.dirname(device) == '/dev' and device not in block_devices and not os.path.exists(device)}
+	for device in block_devices:
+		slaves = os.path.join('/sys/class/block', os.path.basename(device), 'slaves')
+		try:
+			if not all(os.path.exists(os.path.join(slaves, disk)) for disk in os.listdir(slaves)):
+				lost.add(device)
+		except OSError:
+			pass  # a partition has none, and neither has macOS
+	return lost
 
 def _real_device(source):
 	"""A mount source under /dev with its symlinks resolved (/dev/mapper/vg-lv to /dev/dm-0); any other source as it
@@ -1407,7 +1417,9 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 					device_properties['DISCARD'] = read_discard_support(parent_sysfs_path)
 		# SMART is the whole disk's: a partition with no /dev node of its own reads its disk's when the disk's node is here
 		disk = smart_disks.get(device_name)
-		if disk:
+		if device_name in lost:
+			device_properties['SMART'] = 'UNKNOWN'
+		elif disk:
 			if disk in smart_infos:
 				if disk not in smart_status:
 					smart_info_obj = smart_infos[disk]
@@ -1423,10 +1435,9 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 				device_properties['SMART'] = smart_status[disk]
 			elif 'SMART' in output_fields_set and not SMARTCTL_PATH and has_smart(disk):
 				device_properties['SMART'] = 'NO SMARTCTL'
-		elif 'SMART' in output_fields_set and (device_name in lost or listed and has_sysfs_device(parent_name or device_name)):
-			# a mounted filesystem whose disk has left the system, or a hardware disk that sysfs lists but this system has
-			# no /dev node for, nor for its disk (a container that sees the host's /sys): its SMART can't be read, and a
-			# blank would count as healthy
+		elif 'SMART' in output_fields_set and listed and has_sysfs_device(parent_name or device_name):
+			# a hardware disk that sysfs lists but this system has no /dev node for, nor for its disk (a container that
+			# sees the host's /sys): its SMART can't be read, and a blank would count as healthy (as in lost, above)
 			device_properties['SMART'] = 'UNKNOWN'
 		# -A drops a device only on throughput read as none (one not read, as on macOS, is not idle), and keeps a mount
 		# of it that failed, below
