@@ -958,6 +958,7 @@ def get_read_write_rate_throughput_iter(sysfs_block_path):
 	The first sample read is a lifetime busy-time average: total bytes transferred
 	divided by time spent doing I/O since boot (from the stat time fields).
 	That gives an immediate non-zero estimate without waiting for a poll interval.
+	A direction that moved bytes in 0 ms of counted time has no rate: None, not 0.
 
 	Later samples are interval rates: delta bytes / wall-clock elapsed since the
 	previous sample read (used by watch mode after the first refresh). A counter below
@@ -986,8 +987,8 @@ def get_read_write_rate_throughput_iter(sysfs_block_path):
 			yield None, None
 			continue
 		if previous is None:
-			read_throughput = int(bytes_read / read_time) if read_time > 0 else 0
-			write_throughput = int(bytes_written / write_time) if write_time > 0 else 0
+			read_throughput = int(bytes_read / read_time) if read_time > 0 else (None if bytes_read else 0)
+			write_throughput = int(bytes_written / write_time) if write_time > 0 else (None if bytes_written else 0)
 		else:
 			elapsed_time = now - previous[0]
 			read_throughput = _interval_rate(bytes_read - previous[1], elapsed_time)
@@ -1771,7 +1772,7 @@ def main():
 	parser.add_argument('-F','-fo','--formated_only', help="Show only formated filesystems", action="store_true")
 	parser.add_argument('-M','-mo','--mounted_only', help="Show only mounted filesystems", action="store_true")
 	parser.add_argument('-B','-bo','--best_only', help="Show only shortest mount point for each device", action="store_true")
-	parser.add_argument('-A','-ao','--active_only', help="Show only active devices (read/write activity since boot on the first query, during the last interval on later watch refreshes; a device that /sys/class/block stops listing for one refresh starts over with its since-boot average when it returns); rows with no throughput to read (macOS, -P) and mounts that fail (FSUSE%% ERROR or TIMEOUT) stay", action="store_true")
+	parser.add_argument('-A','-ao','--active_only', help="Show only active devices (read/write activity since boot on the first query, during the last interval on later watch refreshes; a device that /sys/class/block stops listing for one refresh starts over with its since-boot average when it returns); rows with no throughput to read (macOS, -P, or bytes moved in 0 ms) and mounts that fail (FSUSE%% ERROR or TIMEOUT) stay", action="store_true")
 	parser.add_argument('-R','--full', help="Show full device information, do not collapse drive info when length > console length", action="store_true")
 	parser.add_argument('-P','--pseudo', help="Include file systems that are on no block device as well (tmpfs / nfs / cifs / zfs etc.)", action="store_true")
 	parser.add_argument('-o','--output', help="Specify which output columns to print.Use comma to separate columns. default: all available", default="all", type=str)

@@ -73,6 +73,20 @@ def test_unreadable_stat_is_not_read_not_idle(tmp_path, monkeypatch):
     assert next(statblk.get_read_write_rate_throughput_iter(str(tmp_path / "gone"))) == (None, None)
 
 
+@pytest.mark.parametrize("fields, rate", [
+    ([12, 0, 4096, 0, 3, 0, 80, 0, 0, 0, 0], (None, None)),
+    ([12, 0, 4096, 0, 0, 0, 0, 0, 0, 0, 0], (None, 0)),
+    ([0, 0, 0, 0, 3, 0, 80, 0, 0, 0, 0], (0, None)),
+    ([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], (0, 0)),
+], ids=["both", "read", "written", "idle"])
+def test_bytes_moved_in_no_measured_time_are_no_rate_not_zero(tmp_path, monkeypatch, fields, rate):
+    # The kernel counts I/O time in coarse steps, so a little I/O can be at 0 ms. Up to 1.72 that read 0 B/s, and -A hid
+    # the device (and `--check -A` passed over its filesystem).
+    block = make_sysfs_block(tmp_path, "md0", size_sectors=10, stat_fields=fields)
+    monkeypatch.setattr(statblk, "IS_DARWIN", False)
+    assert next(statblk.get_read_write_rate_throughput_iter(str(block))) == rate
+
+
 def test_rate_after_a_sample_that_was_not_read_counts_from_the_last_one_read(tmp_path, monkeypatch):
     # The first sample read is the since-boot average, whatever came before it; later ones count from the last sample
     # read, not from zero (1.63 read the bytes since boot over one interval after a first read that failed).

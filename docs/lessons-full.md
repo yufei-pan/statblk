@@ -89,3 +89,9 @@ entries go last, in the same commit as the change:
 - Why we had to change: with `/usr/sbin/smartctl` diverted, the wrapper execs `smartctl.distrib`, whose comm is `smartctl.distri`; a smartctl stuck on a dying disk was passed over, and every refresh or `--check` started one more.
 - Original design was wrong because: it took the name statblk starts for the name the process has.
 - Lesson: a match on a process name allows for the forms the system gives it: cut at 15 bytes, and a diverted program's dotted name behind a wrapper.
+
+## 2026-12-25 statblk 1.73: bytes moved in no measured time are not a rate of 0
+- Changed: on the first query a direction with bytes moved and 0 ms of I/O time has a blank READ or WRITE (null in -J), where 1.72 showed 0 B/s; -A keeps the device.
+- Why we had to change: the row read as idle, -A hid it, and `statblk --check -A` passed over its filesystem however full it was.
+- Original design was wrong because: a division that could not be made was answered with 0, a measured value.
+- Lesson: what could not be computed is blank, never the value that means "nothing happened", since a filter acts on it.
