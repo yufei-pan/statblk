@@ -1050,3 +1050,19 @@ def test_linux_check_of_one_disk_given_its_node_and_the_other_not(monkeypatch, c
     rows = statblk.get_drives_info(output="NAME,SMART")
     assert dict((r[0], r[1]) for r in rows[1:]) == {**{name: "" for name in VIRTUAL_NAMES},
                                                       "sda": "OK", "sda1": "OK", "sdb": "UNKNOWN", "sdb1": "UNKNOWN"}
+
+
+def test_linux_a_smartctl_that_says_unknown_could_not_tell(monkeypatch, capsys, tmp_path):
+    # An ATA disk behind a USB or SAT bridge that answers neither SMART RETURN STATUS nor the attributes: smartctl's own
+    # words (ataprint.cpp, 7.4) hold a verdict of UNKNOWN!, which up to 1.72 counted as a failure (exit 1).
+    healthy = _linux(monkeypatch, tmp_path, "/dev/none")
+
+    def run(command, *a, **k):
+        if "smartctl" in command and command.endswith(" /dev/sdb"):
+            return FakeCmdResult(["SMART Status not supported: Incomplete response, ATA output registers missing",
+                                  "SMART overall-health self-assessment test result: UNKNOWN!",
+                                  "SMART Status, Attributes and Thresholds cannot be read."], 4)
+        return healthy(command, *a, **k)
+    code, [table], _out, err = _run_tables(monkeypatch, capsys, ["--check", "-t", "2", "-o", "NAME"], run)
+    assert (code, err) == (3, "")
+    assert [[row[0], row[-1]] for row in table[1:]] == [["sdb", "UNKNOWN"], ["sdb1", "UNKNOWN"]]

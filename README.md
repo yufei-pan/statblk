@@ -176,6 +176,7 @@ Uses `diskutil` and `mount`, found in `/usr/sbin` and `/sbin` too when `PATH` la
 
 - On Linux, a filesystem that is still mounted when its disk has left the system (a dead NVMe controller, a drive its HBA dropped, a pulled USB disk) has a row, with `SMART` `UNKNOWN`, and `--check` exits 3. 1.72 had no row for it, and one with a blank `SMART` with `-P`, so `--check` exited 0 where the rest was healthy.
 - On Linux, a mount belongs to the device of its number in `/proc/self/mountinfo`, not to the one its source names. Where the source is `/dev/root` (a kernel that mounts its root itself, with no initramfs), `/` is on its device's row and its `FSUSE%` is judged: 1.72 left it out without `-P`. In a container that sees the host's `/sys`, so are the bind mounts from the host's LVM or LUKS devices.
+- A disk of which smartctl says `UNKNOWN!` (behind a USB or SAT bridge that passes on neither its SMART status nor its attributes) reads `UNKNOWN`, and `--check` exits 3. 1.72 showed `UNKNOWN!` and exited 1.
 - Library: `MountEntry.OPTIONS`, which nothing read, is gone; `MountEntry.ON_DISK` says whether the kernel has the filesystem on a disk, and `lost_disks()` names the devices whose disk is gone.
 
 ## Upgrading to 1.72 from 1.71
