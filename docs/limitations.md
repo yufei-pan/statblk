@@ -2,17 +2,31 @@
 
 Approved known limitations and deferrals. Reviewers: read this first, and don't raise these again.
 
-### The stuck-smartctl check sees only processes in statblk's /proc
+### A disk with a stuck smartctl that statblk cannot find gets another beside it
 - Kind: known limitation
-- What the operator sees: statblk 1.58 starts no new smartctl on a disk where one older than `--timeout` (from 1.72,
-  60 s at `--timeout 0`) is still running, but it can only find that one in its own `/proc`. Two cases where it can't:
-  `/proc` mounted with `hidepid` (common on shared nodes), where a non-root user running `statblk --sudo -w` or a
-  non-root cron `statblk --sudo --check` cannot see the stuck smartctl, which runs as root; or statblk in a fresh
-  container with its own process namespace (a stuck smartctl from earlier runs or from the host is not visible). There,
-  as in 1.57, each refresh or run whose smartctl gets stuck adds one more stuck process.
-- Why: nothing statblk can do makes `/proc` show processes the kernel hides from it.
-- Revisit when: someone runs statblk that way on a host with a dying disk.
-- Approved: 2026-10-29, the user chose "Known limitation (Recommended)".
+- What the operator sees: on a dying disk a smartctl can hang where nothing can kill it. statblk starts no new one on a
+  disk where one older than `--timeout` (60 s at `--timeout 0`) still runs, and shows `TIMEOUT`, but it finds that one
+  only in its own `/proc`:
+  - Every refresh or run whose smartctl gets stuck leaves one more: under a `/proc` mounted with `hidepid` (common on
+    shared nodes) as a user who is not root (`statblk --sudo -w`, a cron's `statblk --sudo --check`), as smartctl runs
+    as root; in a fresh container with its own process namespace; and on macOS, which has no `/proc` (there also beside
+    one that keeps printing, which `--timeout` never stops: it counts from the last output).
+  - A second one now and then: `-w` refreshes under `--sudo` that come faster than sudo starts smartctl; a smartctl that
+    started late under the open-file limit and was stopped younger than `--timeout`; a `/proc` scan that ran out of file
+    descriptors; a library caller's call at `-t 0` within 60 s of one that left it (the call waits for the new one with
+    no limit).
+  - The other way round: at `-t 0`, another process's healthy smartctl older than 60 s makes its disk read `TIMEOUT`, so
+    `--check` exits 1 (the default `-t 2` has done so past 2 s since 1.58).
+- The way out, on Linux: run statblk as root on the host, or as a user in the group that `hidepid`'s `gid=` names.
+- Why: nothing makes `/proc` show what the kernel hides. A record of the smartctls that a refresh could not end (1.71) kept
+  the narrow cases to one, but three reviews found faults in it, and 1.72 took it out. At `-t 0` nothing else tells a
+  stuck smartctl from a slow one: 60 s is smartmontools' limit for a SCSI command and the kernel's for an NVMe admin one.
+- Revisit when: someone runs statblk where `/proc` hides the stuck one on a host with a dying disk, an operator reports a
+  disk with two stuck smartctl, or a healthy disk reads `TIMEOUT` at `-t 0`.
+- Approved: 2026-10-29, the user chose "Known limitation (Recommended)" (`hidepid` and containers). The rest: chief's
+  decisions C805 and C809, 2026-12-15 (not the user's words; the user may reverse them, and was to be told, as they touch
+  the release gate of 2026-11-09). Undo: "bring back a record of the disks whose smartctl a refresh could not end", or
+  "take the 60-second age rule at -t 0 out of statblk again". Joined from two entries in 1.73.
 
 ### `--check` does not judge a whole disk whose size reads zero
 - Kind: known limitation
@@ -54,44 +68,6 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: someone hits one of them, or multiCMD changes C311 or C312.
 - Approved: chief's decision, 2026-11-30 (C325), not the user's words: one entry citing multiCMD's C311 and C312, with
   `-w` and lsblk without libudev folded in.
-
-### In a few narrow cases, a disk can get a second smartctl beside a stuck one
-- Kind: known limitation
-- What the operator sees: cases (a) to (d) each need a smartctl stuck in uninterruptible I/O on a dying disk whose row
-  is shown, (e) one that keeps printing past `--timeout` (multiCMD's timeout counts from the last output), and (f) none:
-  another process's healthy smartctl older than 60 s. The disk's cell reads `TIMEOUT` or that smartctl's own answer (in
-  (c) only once the new one ends: the call returns no cell before):
-  - (a) under `--sudo`, with `-w` refreshes coming faster than sudo starts smartctl, two run at once on that disk
-    (1.71: one; 1.70: two as well);
-  - (b) a smartctl started late under the open-file limit and stopped at the refresh's deadline, stuck and younger than
-    `--timeout`, gets another at the next refresh;
-  - (c) a library caller's call at `-t 0` within 60 s of a call that left one that cannot be killed starts another, and
-    waits for it with no limit;
-  - (d) where the `/proc` scan runs out of file descriptors at a `--timeout`, another one starts (1.71 read the disk
-    `TIMEOUT`);
-  - (e) on macOS (no `/proc`), a smartctl that keeps printing past `--timeout` is not stopped, and the next refresh
-    starts another;
-  - (f) at `-t 0`, another process's healthy smartctl older than 60 s makes its disk read `TIMEOUT`, so `--check` exits
-    1, where 1.71 started its own (the default `-t 2` has counted one older than 2 s since 1.58).
-
-  For (a) to (e), 1.71 kept each to one; 1.70 did as 1.72 or started more. For (f), 1.70 and 1.71 at `-t 0` never counted
-  another process's smartctl as stuck by its age: each started its own and read the disk's own answer.
-
-  Where `/proc` cannot show the stuck one, see [the entry above](#the-stuck-smartctl-check-sees-only-processes-in-statblks-proc).
-- Why: for (a) to (e), 1.71 kept them to one with its record of the disks whose smartctl a refresh had stopped (on macOS,
-  for (e), with its end stop), the state three reviews of 1.71 found faults in. 1.72's design check removed the record
-  and the end stop, and 1.72 starts no smartctl on a disk no row reads (on its probe, unkillable smartctl on hidden
-  disks: none started where 1.71 started 4 and 1.70 20). For (f): at `-t 0` there is no `--timeout` to tell a stuck
-  smartctl from a slow one, so 1.72 counts one older than 60 s (smartmontools' SCSI command limit, the kernel's NVMe
-  admin default) as stuck. That settles 1.71's deferral at `-t 0` (without it, a stuck smartctl of an earlier run is
-  never found there and every run starts one more); the default `-t 2` has made the same trade at 2 s since 1.58.
-- Revisit when: an operator reports a disk with two stuck smartctl, or a healthy disk reads `TIMEOUT` at `-t 0`.
-- Approved: chief's decision C805, 2026-12-15 (not the user's words; the user may reverse it; it touches the release gate
-  of 2026-11-09, so the user is told): option (A), a known limitation with one README clause. Undo: "bring back a record
-  of the disks whose smartctl a refresh could not end".
-- Confirmed for (f): chief's decision C809, 2026-12-15 (not the user's words; the user is told with the correction):
-  C805 stands on the corrected basis ((f) is worse than 1.70 too), with (f)'s own Why and Revisit line, and (f) said
-  plainly where `-t 0` is described. Undo: "take the 60-second age rule at -t 0 out of statblk again".
 
 ### `-F` still reads SMART for a disk whose rows it then hides
 - Kind: known limitation
