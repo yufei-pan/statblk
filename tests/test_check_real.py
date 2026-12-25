@@ -124,7 +124,8 @@ def test_mac_unmounted_failing_disk_is_judged_from_the_real_capture(monkeypatch,
 def test_mac_unmounted_failing_disk_with_no_diskutil_column(monkeypatch, capsys):
     # No column needs diskutil, so it does not run and no size is read: disk0's rows stay, and its SMART is judged.
     run = _mac(monkeypatch, "/dev/disk0")
-    assert _run(monkeypatch, capsys, ["--check", "-t", "2", "-o", "NAME,FSUSE%,SMART"], run) == (1, DISK0, "T\n", "")
+    # (FSUSE%, which --check adds, needs it for a volume of 2^32 blocks or more.)
+    assert _run(monkeypatch, capsys, ["--check", "-t", "2", "-o", "NAME,SMART", "-x", "FSUSE%"], run) == (1, DISK0, "T\n", "")
     assert not [command for command in run.given if "diskutil" in command]
 
 

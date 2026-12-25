@@ -65,7 +65,7 @@ def test_get_macos_diskutil_info_reads_every_section(monkeypatch):
     assert sorted(info) == sorted(MACOS26_DEV)
     assert all(d["SIZE_BYTES"] for d in info.values())
     assert sum(d["FSTYPE"] == "apfs" for d in info.values()) == 13  # Type (Bundle), the word mount prints
-    assert info["/dev/disk0"] == {"SIZE_BYTES": 500277792768, "FSTYPE": "", "UUID": "", "LABEL": "",
+    assert info["/dev/disk0"] == {"SIZE_BYTES": 500277792768, "SPACE": None, "FSTYPE": "", "UUID": "", "LABEL": "",
                                   "MODEL": "APPLE SSD AP0512Z", "SERIAL": "", "DISCARD": "Yes"}
     assert info["/dev/disk3s5"]["LABEL"] == "Volume 8"
     assert info["/dev/disk3s5"]["UUID"] == "00000000-0000-4000-8000-000000000014"
@@ -410,3 +410,31 @@ def test_darwin_active_only_drops_nothing(monkeypatch):
     _darwin_machine(monkeypatch)
     rows = statblk.get_drives_info(output="NAME,READ", active_only=True, pseudo=True, timeout=2)
     assert _names(rows)[:len(ALL_NAMES)] == ALL_NAMES and "devfs" in _names(rows)
+
+
+# A real empty APFS volume of 20 TiB (a sparse image on the test Mac, macOS 26.6.2, its Python 3.9.6): diskutil's lines, and what
+# os.statvfs gave: 1,073,690,614 blocks of 4096 bytes, 2^32 fewer than there are.
+BIG = ["   Device Node:               /dev/disk5s1", "   Type (Bundle):             apfs",
+       "   Disk Size:                 22.0 TB (21990022799360 Bytes) (exactly 42949263280 512-Byte-Units)",
+       "   Container Total Space:     22.0 TB (21990022799360 Bytes) (exactly 42949263280 512-Byte-Units)",
+       "   Container Free Space:      {}"]
+BIG_STATVFS = (1073690614 * 4096, (1073690614 - 72995442) * 4096, 72995442 * 4096)
+
+
+@pytest.mark.parametrize("free, use, code", [
+    ("22.0 TB (21987870756864 Bytes) (exactly 42945060072 512-Byte-Units)", "1%", None),  # as it was: empty
+    ("1.1 TB (1099501139968 Bytes) (exactly 2147463164 512-Byte-Units)", "95%", 1),  # up to 1.72 it could read any figure
+], ids=["empty", "95% full"])
+def test_a_volume_over_2_to_the_32_blocks_has_diskutils_size_and_use(monkeypatch, free, use, code):
+    diskutil = BIG[:-1] + [BIG[-1].format(free)]
+    _darwin_machine(monkeypatch, dev=["/dev/disk5", "/dev/disk5s1"],
+                    mount=(["/dev/disk5s1 on /Volumes/big (apfs, local, nodev, nosuid, journaled, noowners)"], 0),
+                    diskutil=(diskutil, 0))
+    monkeypatch.setattr(statblk, "get_statvfs_use_size", lambda mp, *a, **k: BIG_STATVFS)
+    tables = []
+    monkeypatch.setattr(statblk.multiCMD, "pretty_format_table", lambda rows, **k: tables.append(rows) or "T")
+    monkeypatch.setattr(statblk.multiCMD, "set_sudo", lambda x: None)
+    rows = statblk.get_drives_info(output="NAME,SIZE,FSUSE%", timeout=2, print_bytes=True)
+    assert ["disk5s1", "21990022799360", use] in rows
+    monkeypatch.setattr(statblk.sys, "argv", ["statblk", "--check", "-x", "SMART", "-o", "NAME"])
+    assert statblk.main() == code

@@ -513,6 +513,9 @@ def get_macos_diskutil_info(timeout=0, unanswered=None):
 			value = parse_bytes_from_diskutil_size(current.get(size_key))
 			if size_bytes is None:
 				size_bytes = value
+		# (total, free) bytes of the volume (of its container on APFS, as statvfs counts), None where diskutil gives none
+		space = tuple(parse_bytes_from_diskutil_size(current.get(f"Container {part} Space") or current.get(f"Volume {part} Space"))
+			for part in ("Total", "Free"))
 		model = current.get("Device / Media Name") or current.get("Media Name") or ""
 		serial = current.get("Serial Number") or ""
 		# Type (Bundle) is the word mount prints (apfs, msdos, exfat, hfs), so a mounted and an unmounted volume read
@@ -534,6 +537,7 @@ def get_macos_diskutil_info(timeout=0, unanswered=None):
 			discard = "N/A"
 		info_map[devnode] = {
 			"SIZE_BYTES": size_bytes,
+			"SPACE": None if None in space else space,
 			"FSTYPE": fstype,
 			"UUID": uuid,
 			"LABEL": label,
@@ -619,6 +623,21 @@ def get_statvfs_use_size(mountpoint, timeout=None, dev=None):
 	avail = st.f_bavail * block_size
 	used = (st.f_blocks - st.f_bfree) * block_size
 	return total, used, avail
+
+def macos_use_size(usage, space):
+	"""usage (get_statvfs_use_size's), or the same from space, diskutil's (total, free) bytes of the volume, where statvfs's
+	total is short of it by 2^32 blocks or more: macOS's statvfs counts blocks in 32 bits, so a volume over 16 TiB at 4 KiB a
+	block reads 16 TiB less (measured on macOS 26 with its Python 3.9.6: an empty one of 20 TiB read 4 TiB, 94% used).
+
+	>>> macos_use_size((1000, 350, 650), (1000, 650)), macos_use_size((1000, 350, 650), None)
+	((1000, 350, 650), (1000, 350, 650))
+	>>> macos_use_size((4397837000000, 4098800000000, 299000000000), (21990022799360, 21987870756864))
+	(21990022799360, 2152042496, 21987870756864)
+	"""
+	if space and space[0] - usage[0] >= 2 ** 32 * 512:  # (512 bytes: the smallest block)
+		total, free = space
+		return total, total - free, free
+	return usage
 
 def read_discard_support(sysfs_block_path):
 	if not sysfs_block_path or not os.path.isdir(sysfs_block_path):
@@ -1113,9 +1132,9 @@ def keep_fstype(device_name, fstype, formated_only, show_squashfs):
 		return False
 	return show_squashfs or not is_squashfs_loop(device_name, fstype)
 
-# Images, written once by the tool that makes them: always 100% used, so they have no space to run out of (macOS calls
-# ISO 9660 cd9660).
-NEVER_WRITABLE_FSTYPES = {'iso9660', 'cd9660', 'squashfs', 'erofs', 'cramfs'}
+# Always 100% used, so there is no space to run out of: images, written once by the tool that makes them (macOS calls ISO 9660
+# cd9660), and macOS's /dev.
+ALWAYS_FULL_FSTYPES = {'iso9660', 'cd9660', 'squashfs', 'erofs', 'cramfs', 'devfs'}
 
 def df_use_percent(used_bytes, avail_bytes):
 	"""FSUSE% like GNU df Use%: used / (used + avail for non-root), rounded
@@ -1379,7 +1398,7 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 	deadline = time.monotonic() + timeout if timeout else None
 	late_stopped = False
 	macos_info = {}
-	if IS_DARWIN and {'SIZE','FSTYPE','UUID','LABEL','MODEL','SERIAL','DISCARD'}.intersection(collect_fields):
+	if IS_DARWIN and {'SIZE','FSUSE%','FSTYPE','UUID','LABEL','MODEL','SERIAL','DISCARD'}.intersection(collect_fields):
 		macos_info = get_macos_diskutil_info(timeout=timeout, unanswered=unanswered)
 	uuid_dict = {}
 	if 'UUID' in output_fields_set:
@@ -1505,10 +1524,10 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 					device_properties['FSUSE%'] = not_read
 					output_list.append([device_properties[output_field] for output_field in output_fields])
 					continue
-				size_bytes, used_bytes, avail_bytes = usage
+				size_bytes, used_bytes, avail_bytes = macos_use_size(usage, macos_info.get(device_name, {}).get('SPACE'))
 				if idle or (size_bytes == 0 and not show_zero_size_devices):
 					continue
-				device_properties['FSUSE%'] = ('N/A' if mount_entry.FSTYPE in NEVER_WRITABLE_FSTYPES
+				device_properties['FSUSE%'] = ('N/A' if mount_entry.FSTYPE in ALWAYS_FULL_FSTYPES
 					else df_use_percent(used_bytes, avail_bytes))
 				device_properties['SIZE'] = format_size(size_bytes, print_bytes, use_1024)
 				output_list.append([device_properties[output_field] for output_field in output_fields])
