@@ -621,7 +621,8 @@ def test_active_only_still_reads_smart_for_an_idle_mounted_disk(tmp_path, monkey
 
 def test_formated_only_is_applied_after_smart_is_read(tmp_path, monkeypatch):
     # -F needs lsblk's answer, which is not in hand before the starts: waiting for it would hold every smartctl back, and
-    # a hung lsblk would hold them to the deadline. So a disk that -F leaves out still gets its smartctl (README).
+    # a hung lsblk would make each refresh up to one --timeout longer. So a disk that -F leaves out still gets its
+    # smartctl (README).
     commands = _two_whole_disks(tmp_path, monkeypatch)
     lsblk = ['NAME="/dev/sda" SIZE="1000" FSTYPE="" UUID="" LABEL="" MODEL="" SERIAL=""',
              'NAME="/dev/sdb" SIZE="1000" FSTYPE="ext4" UUID="" LABEL="" MODEL="" SERIAL=""']

@@ -1156,7 +1156,7 @@ def hidden_before_smart(mounted, rate, size, active_only, show_zero_size_devices
 	which can hang, and one that failed stays shown, -A too) that -A finds idle (rate: its (read, write) throughput, as
 	read this refresh), or whose size sysfs gives as 0 (hidden unless --show_zero_size_devices; None: not read, as on
 	macOS, where diskutil gives it). Not -F, which needs lsblk's answer: waiting for it before the starts would hold
-	every smartctl back, and a hung lsblk would hold them to the deadline.
+	every smartctl back, and a hung lsblk would make each refresh up to one --timeout longer.
 
 	>>> hidden_before_smart(False, (0, 0), 512, True, False), hidden_before_smart(True, (0, 0), 512, True, False)
 	(True, False)

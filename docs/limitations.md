@@ -76,7 +76,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   only the header or the formatted rows. 1.70 and 1.71 the same; 1.72 decides `-M`, a `-D` pattern, `-v` with no
   pattern, a size of 0 (on Linux; macOS sizes come after the starts) and `-A` for an unmounted device before the starts.
 - Why: deciding `-F` before the starts means waiting for lsblk's answer first, a serial wait in every refresh (0.00 to
-  0.01 s measured on a Linux test host), and a hung lsblk would then hold every start to the deadline.
+  0.01 s measured on a Linux test host, 0.02 to 0.14 s on one with some 40 disks), and a hung lsblk would make each
+  refresh up to one `--timeout` longer (at `-t 0` it would keep every smartctl from starting).
 - Revisit when: an operator reports it, or lsblk's answer comes before the starts for another reason.
 - Approved: chief's decision C804, 2026-12-15 (not the user's words; the user may reverse it): option (A), a known
   limitation with the README sentence 1.72 has. Undo: "wait for lsblk before statblk starts smartctl".
