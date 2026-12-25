@@ -67,6 +67,8 @@ def test_a_name_that_only_begins_like_smartctl_is_another_program(tmp_path):
     make_proc_process(tmp_path, 41, ["smartctld", "/dev/sda"], age=30, comm="smartctld")
     make_proc_process(tmp_path, 42, ["/usr/bin/smartctl_exporter", "/dev/sdb"], age=30, comm="smartctl_export")
     make_proc_process(tmp_path, 43, ["/usr/sbin/smartctl-all", "/dev/sdc"], age=30, comm="4")
+    # a script of the operator's own, run by its #! line: comm is its name, argv[0] its interpreter
+    make_proc_process(tmp_path, 44, ["/bin/sh", "/usr/local/bin/smartctl.sh", "/dev/sdd"], age=30, comm="smartctl.sh")
     assert statblk.find_stuck_smartctl(2, proc=str(tmp_path)) == set()
 
 

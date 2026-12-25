@@ -85,7 +85,7 @@ entries go last, in the same commit as the change:
 - Lesson: for each way a check comes to its code for "problem", list what else can come that way (the tool's own "unknown", a thing that is made like that, another thing's value, a mistake in the command line), and give each of those its own answer.
 
 ## 2026-12-25 statblk 1.73: a process is told by the name the kernel gives it, which a wrapper changes
-- Changed: a stuck smartctl is found also where it runs as `smartctl.*` (comm, or argv[0] where sudo ran it by its descriptor): its disk reads `TIMEOUT` and gets no new one.
+- Changed: a stuck smartctl is found also where it runs as `smartctl.*` (comm and argv[0], so not a script `smartctl.sh`, whose argv[0] is its interpreter): its disk reads `TIMEOUT` and gets no new one.
 - Why we had to change: with `/usr/sbin/smartctl` diverted, the wrapper execs `smartctl.distrib`, whose comm is `smartctl.distri`; a smartctl stuck on a dying disk was passed over, and every refresh or `--check` started one more.
 - Original design was wrong because: it took the name statblk starts for the name the process has.
 - Lesson: a match on a process name allows for the forms the system gives it: cut at 15 bytes, and a diverted program's dotted name behind a wrapper.
