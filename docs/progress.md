@@ -7,6 +7,9 @@ Open work lives here and nowhere else (RULES, "Long work: the progress file"). E
 
 ## Open work
 
+### statblk 1.73 (after 1.72)
+- **A fixed disk whose capacity the kernel cannot read is shown, and `--check` judges it,** where 1.72 hides it as it hides an empty card reader; sysfs tells the two apart (a known limitation until now). Two entries become one. State: being built (feat/173, 2026-12-24); it goes out with the embedded multiCMD 1.85. From: chief's order of 2026-12-24 to read the limitations anew.
+
 ### Standing rows
 - **Deferred work** is in `docs/limitations.md` (entries of kind "deferred"); each names when it is revisited.
 
