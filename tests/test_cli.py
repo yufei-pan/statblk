@@ -335,3 +335,17 @@ def test_diskutil_and_mount_are_found_under_crons_path():
                          cwd=str(ROOT), env=dict(os.environ, PATH="/usr/bin:/bin"),
                          stdout=subprocess.PIPE, universal_newlines=True, check=True).stdout.split()
     assert out == ["/usr/sbin/diskutil", "/sbin/mount"]
+
+
+@pytest.mark.parametrize("argv, status", [(["--check", "sd["], 3), (["--check", "-D", "sd["], 3), (["sd["], 2),
+                                          (["-w", "1", "sd["], 2)],
+                         ids=["check", "check -D", "table", "watch"])
+def test_a_pattern_that_is_no_regular_expression_ends_the_run_before_anything_is_read(monkeypatch, capsys, argv, status):
+    # 1 is a problem found by --check; up to 1.72 a mistyped pattern exited 1, and without -D only once every disk was read.
+    monkeypatch.setattr(statblk, "get_drives_info", lambda **k: pytest.fail("nothing is read"))
+    monkeypatch.setattr(statblk.sys, "argv", ["statblk"] + argv)
+    with pytest.raises(SystemExit) as ended:
+        statblk.main()
+    out, err = capsys.readouterr()
+    assert (ended.value.code, out) == (status, "")
+    assert err.startswith("Invalid filter pattern: ")

@@ -90,7 +90,7 @@ From the second watch refresh on, READ / WRITE are **live rates**: bytes transfe
 
 | Flag | Description |
 |------|-------------|
-| `filter_patterns …` | Show rows matching any pattern (regex) |
+| `filter_patterns …` | Show rows matching any pattern (regex; one that is not valid ends the run at once with exit `2`, `3` with `--check`) |
 | `-D`, `--match_devname_only` | Apply patterns to the device's names only, not to the other cells: its path, its kernel name and the name `NAME` shows (`/dev/sda` and `sda`; a device-mapper device `/dev/dm-0`, `dm-0`, `/dev/mapper/<name>` and `<name>`): `-D sda` matches the disk and its partitions, `-D '^sda$'` and `-D '^/dev/sda$'` the disk only |
 | `-v`, `--invert_match` | Invert pattern match: keep the rows where no cell matches (with no pattern, or one that matches every cell such as `''` or `.*`, only the header is left; `--check` then exits `3`) |
 | `-F`, `-fo`, `--formated_only` | Only entries with a filesystem type (one whose type could not be read stays, `FSTYPE` blank) |
@@ -177,6 +177,7 @@ Uses `diskutil` and `mount`, found in `/usr/sbin` and `/sbin` too when `PATH` la
 - On Linux, a filesystem that is still mounted when its disk has left the system (a dead NVMe controller, a drive its HBA dropped, a pulled USB disk) has a row, with `SMART` `UNKNOWN`, and `--check` exits 3. 1.72 had no row for it, and one with a blank `SMART` with `-P`, so `--check` exited 0 where the rest was healthy.
 - On Linux, a mount belongs to the device of its number in `/proc/self/mountinfo`, not to the one its source names. Where the source is `/dev/root` (a kernel that mounts its root itself, with no initramfs), `/` is on its device's row and its `FSUSE%` is judged: 1.72 left it out without `-P`. In a container that sees the host's `/sys`, so are the bind mounts from the host's LVM or LUKS devices.
 - A disk of which smartctl says `UNKNOWN!` (behind a USB or SAT bridge that passes on neither its SMART status nor its attributes) reads `UNKNOWN`, and `--check` exits 3. 1.72 showed `UNKNOWN!` and exited 1.
+- A pattern that is no valid regular expression (`'sd['`) exits 3 with `--check` and 2 without, before any disk is read. 1.72 exited 1, which `--check` uses for a problem it found.
 - Library: `MountEntry.OPTIONS`, which nothing read, is gone; `MountEntry.ON_DISK` says whether the kernel has the filesystem on a disk, and `lost_disks()` names the devices whose disk is gone.
 
 ## Upgrading to 1.72 from 1.71

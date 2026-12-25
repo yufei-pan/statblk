@@ -330,8 +330,8 @@ def debug_exc(context, exc):
 		print(f"DEBUG [{context}]: {exc}", file=sys.stderr)
 		traceback.print_exc()
 
-def compile_filter_pattern(filter_patterns):
-	"""Compile CLI filter patterns into one regex.
+def compile_filter_pattern(filter_patterns, status=2):
+	"""Compile CLI filter patterns into one regex. One that is none ends the program with status, and says why on stderr.
 
 	>>> p = compile_filter_pattern(['sda', 'nvme'])
 	>>> bool(p.search('sda1'))
@@ -343,7 +343,7 @@ def compile_filter_pattern(filter_patterns):
 		return re.compile('|'.join(filter_patterns))
 	except re.error as e:
 		print(f"Invalid filter pattern: {e}", file=sys.stderr)
-		sys.exit(1)
+		sys.exit(status)
 
 def _decode_proc_path(path):
 	r"""Decode the octal escapes the kernel uses in /proc mount paths
@@ -1714,6 +1714,9 @@ def main():
 				args.filter_patterns = args.filter_patterns[:-1]
 			except Exception:
 				pass
+	if args.filter_patterns:
+		# before anything runs; a check that cannot say what to check could not tell, and 1 is a problem found
+		compile_filter_pattern(args.filter_patterns, CHECK_UNKNOWN if args.check else 2)
 	if args.check:
 		if print_period > 0:
 			parser.error("--check runs once and can't be combined with --watch or a trailing interval")

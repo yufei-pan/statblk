@@ -27,7 +27,7 @@ def test_parse_lsblk_pairs_decodes_hex_escapes():
 def test_compile_filter_invalid_regex_exits(capsys):
     with pytest.raises(SystemExit) as ei:
         statblk.compile_filter_pattern(["[unterminated"])
-    assert ei.value.code == 1
+    assert ei.value.code == 2
     assert "Invalid filter pattern" in capsys.readouterr().err
 
 
