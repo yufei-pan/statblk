@@ -27,7 +27,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Approved: 2026-10-29, the user chose "Known limitation (Recommended)" (`hidepid` and containers). The rest: chief's
   decisions C805 and C809, 2026-12-15 (not the user's words; the user may reverse them, and was to be told, as they touch
   the release gate of 2026-11-09). Undo: "bring back a record of the disks whose smartctl a refresh could not end", or
-  "take the 60-second age rule at -t 0 out of statblk again". Joined from two entries in 1.73.
+  "take the 60-second age rule at -t 0 out of statblk again". Joined from two entries in 1.73; that every refresh on macOS leaves one
+  more: C1347, 2026-12-25, a chief's decision too. Undo: "statblk must not leave a stuck smartctl behind on macOS".
 
 ### `--check` does not judge a whole disk whose size reads zero
 - Kind: known limitation
