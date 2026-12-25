@@ -854,8 +854,9 @@ def get_blocks():
 
 def is_block_device(devpath):
 	try:
-		st_mode = os.stat(devpath).st_mode
-		return stat.S_ISBLK(st_mode)
+		# Only a name under /dev/ is asked about: -P hands in every mount source (a share, a word, a path), and stat() of
+		# one can hang here, in the main thread, on a server that does not answer.
+		return devpath.startswith('/dev/') and stat.S_ISBLK(os.stat(devpath).st_mode)
 	except Exception:
 		return False
 

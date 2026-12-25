@@ -187,6 +187,7 @@ Also new:
 - A table that goes to a pipe or a file is whole, not cut to the terminal's width, unless `COLUMNS` is in the environment (as under `watch`).
 - A stuck smartctl that runs under a wrapper as `smartctl.*` (a dpkg diversion's `smartctl.distrib`) is found: its disk reads `TIMEOUT` and gets no new one, where 1.72 left one more at each refresh.
 - On the first query, the `READ` or `WRITE` of a device that moved bytes in 0 ms of counted time is blank (`null` in `-J`), not `0 B/s`, and `-A` keeps it: 1.72 hid it as idle, so `--check -A` could pass over its full filesystem.
+- `-P` asks the system about no mount source outside `/dev/`: 1.72 looked each one up (a relative one in the current folder), and could hang there on a server that did not answer.
 - Library: `MountEntry.OPTIONS` is gone; `MountEntry.DEV` (the device number of a filesystem on a disk), `MountEntry.READ_ONLY` and `lost_disks()` are new; `unanswered` can hold `'mount': None` on Linux; `compile_filter_pattern()` exits 2 by default, not 1.
 
 ## Upgrading to 1.72 from 1.71

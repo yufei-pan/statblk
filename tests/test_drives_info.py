@@ -822,6 +822,24 @@ def test_devname_filter_on_a_pseudo_mount_matches_its_source(monkeypatch):
         assert [r[0] for r in rows[1:]] == kept, pattern
 
 
+def test_pseudo_asks_the_system_for_no_mount_source_outside_dev(monkeypatch):
+    # -P: a mount source is any text (a share, a word, a path on a dead server). Up to 1.72 each was stat()ed in the main
+    # thread, a relative one in the current folder, where a dead share held statblk for ever.
+    sources = ["server:/export", "//srv/share", "tmpfs", "/mnt/dead/loop.img"]
+    mounts = defaultdict(list, {source: [statblk.MountEntry("/mnt/%d" % n, "nfs", None)] for n, source in enumerate(sources)})
+    real_is_block_device = statblk.is_block_device
+    _patch_linux_basics(monkeypatch, devices=["/dev/sda1"], mounts=mounts)
+    monkeypatch.setattr(statblk, "is_block_device", real_is_block_device)
+    _patch_multicmd(monkeypatch, FakeCmdResult([], 0))
+    asked = []
+    real_stat = os.stat
+    monkeypatch.setattr(statblk.os, "stat", lambda path, *a, **k: asked.append(path) or real_stat(path, *a, **k))
+    rows = statblk.get_drives_info(output="NAME,SMART,MOUNTPOINT", pseudo=True, timeout=2)
+    assert set(sources) <= {row[0] for row in rows[1:]}
+    assert [path for path in asked if path in sources] == []
+    assert "/dev/sda1" in asked  # a name under /dev is still asked whether it is a block device
+
+
 def _squashfs_mounts():
     return defaultdict(
         list,
