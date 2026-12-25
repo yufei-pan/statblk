@@ -9,7 +9,7 @@ import pytest
 
 import statblk
 from fakes import redirect_sys_class_block
-from test_check_real import _linux, _run, _run_tables
+from test_check_real import _linux, _no_value, _run, _run_tables
 
 ROOT = "100 99 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n"
 # Real but for the names and the mount point: EL7's lines (kernel 3.10.0-1160.119.1) of three filesystems on a scsi_debug disk
@@ -191,5 +191,10 @@ def test_a_mount_that_another_one_covers_is_not_judged_by_the_others_use(monkeyp
     _code, [table], _out, _err = _run_tables(monkeypatch, capsys, ["-o", "NAME,SIZE,FSUSE%", "-t", "2", "-b"], run, usage=use)
     assert ["sda1", str(4096 * 1000), "40%"] in table
     assert ["sdb1", str(4096 * 1000) if cell == "40%" else "", cell] in table
+    # the only row a pattern leaves: its disk's SMART is still judged; with no SMART beside it (-x here, a volume) N/A is nothing
+    alone = ["--check", "-t", "2", "-D", "sdb1"]
+    assert _run(monkeypatch, capsys, alone, run, usage=use) == expected
+    assert _run(monkeypatch, capsys, alone + ["-x", "SMART"], run, usage=use) == (
+        (3, [], "", _no_value("FSUSE%")) if cell == "N/A" else expected)
     # -A: an idle device's mount goes, but for one that failed
     assert _run(monkeypatch, capsys, ["-A", "-t", "2"], run, usage=use)[1] == ["sdb1"] * (cell == "ERROR")

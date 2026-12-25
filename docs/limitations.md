@@ -26,9 +26,9 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   disk with two stuck smartctl, or a healthy disk reads `TIMEOUT` at `-t 0`.
 - Approved: 2026-10-29, the user chose "Known limitation (Recommended)" (`hidepid` and containers). The rest: chief's
   decisions C805 (option (A), a known limitation with one README clause) and C809 (C805 stands on the corrected basis, the
-  `-t 0` case being worse than 1.70 too, said plainly where `-t 0` is described), 2026-12-15 (not the user's words; the
-  user may reverse them, and was to be told, as they touch
-  the release gate of 2026-11-09). Undo: "bring back a record of the disks whose smartctl a refresh could not end", or
+  `-t 0` case being worse than 1.70 too, with its own Why and Revisit line, said plainly where `-t 0` is described),
+  2026-12-15 (not the user's words; the user may reverse them, and was to be told, as they
+  touch the release gate of 2026-11-09). Undo: "bring back a record of the disks whose smartctl a refresh could not end", or
   "take the 60-second age rule at -t 0 out of statblk again". Joined from two entries in 1.73; that every refresh on macOS leaves one
   more: C1347, 2026-12-25, a chief's decision too. Undo: "statblk must not leave a stuck smartctl behind on macOS".
 
@@ -94,7 +94,7 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   when another has (statbtrfs tells). A btrfs `/` that the kernel mounted itself, with the source `/dev/root`, has a row
   only with `-P`, so a full one passes.
 - Why: statblk tells both a mount's disk and what is mounted over it by the mount's device number, and btrfs's is no disk's.
-  With `-P` a covered network or memory filesystem reads as the first case too.
+  With `-P` a covered network, memory or ZFS filesystem reads as the first case too.
 - Revisit when: the next version: the mount and parent ids in `/proc/self/mountinfo` tell what covers what, for every
   filesystem.
 
@@ -113,3 +113,12 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   probably has a blank `SMART`, and `--check` exits 0. As in 1.72.
 - Why: from memory of multipathd, it loads the disk's map anew with no path in it, so no link in `slaves` leads nowhere.
 - Revisit when: the next version; measure it first.
+
+### On macOS, a volume over 16 TiB can read less full than it is while `diskutil` does not answer
+- Kind: deferred
+- What the operator sees: a volume of 2^32 blocks or more (16 TiB at 4 KiB a block), and a `diskutil` that is stopped by
+  `--timeout`, not found or fails: `SIZE` and `FSUSE%` are `statvfs`'s, which are short there, so a nearly full volume can
+  pass `--check`, and nothing is named on stderr. 1.72 read every such volume that way.
+- Why: exit 3 for every `diskutil` that did not answer would fail healthy Macs, nearly all of which have smaller volumes.
+- Revisit when: the next version: `df` may give the whole figures (its own count is 64 bits wide, from memory; measure it
+  first).

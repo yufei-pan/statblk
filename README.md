@@ -46,7 +46,7 @@ By default every column that has data is shown (a column that is empty for every
 | `NAME` | Block device name (device-mapper devices show their `/dev/mapper` name, e.g. `pve-root`) |
 | `FSTYPE` | Filesystem type |
 | `SIZE` | Device or filesystem size |
-| `FSUSE%` | Filesystem space used (mounted entries); `TIMEOUT` for a mount that didn't answer (e.g. dead NFS server), `ERROR` for one whose `statvfs` failed (e.g. `EIO`, a directory you cannot search): both have no `SIZE`; `N/A` where there is nothing to judge: an image that was made full (ISO 9660, read-only UDF, squashfs, erofs, cramfs), macOS's `/dev`, or, on Linux, a filesystem on a disk that another mount covers or hides (no `SIZE`; not told for btrfs) |
+| `FSUSE%` | Filesystem space used (mounted entries); `TIMEOUT` for a mount that didn't answer (e.g. dead NFS server), `ERROR` for one whose `statvfs` failed (e.g. `EIO`, a directory you cannot search): both have no `SIZE`; `N/A` where there is nothing to judge: an image that was made full (ISO 9660, read-only UDF, squashfs, erofs, cramfs), macOS's `/dev`, or, on Linux, a filesystem on a disk that another mount covers or hides (no `SIZE`; not told for btrfs or ZFS) |
 | `MOUNTPOINT` | Mount path |
 | `SMART` | SMART health: `OK`, `STANDBY` (spun-down drive, not woken), a failure such as `FAILED!`, `TIMEOUT` (smartctl stuck, or an earlier one on the disk still is), or why it couldn't be read (`NO SMARTCTL`, `DENIED`, `UNKNOWN`; `UNKNOWN` also for a mounted filesystem whose disk has left the system, and an LVM, LUKS or RAID device that holds such a disk). Blank for devices without SMART (loop, dm, md, zram, nbd) |
 | `LABEL` | Volume label |
@@ -176,13 +176,14 @@ Uses `diskutil` and `mount`, found in `/usr/sbin` and `/sbin` too when `PATH` la
 
 `--check` answers differently:
 
-- **Exit 3 where 1.72 exited 0** (Linux): a mounted filesystem whose disk has left the system, and an LVM, LUKS or RAID device that holds such a disk (`SMART` `UNKNOWN`; 1.72 had no row, or one with a blank `SMART`); a `/proc/self/mountinfo` that cannot be read (a chroot with no `/proc`); a run with nothing to judge but `N/A` (`Nothing was checked`), as with a pattern that matches only a covered mount.
+- **Exit 3 where 1.72 exited 0** (Linux): a mounted filesystem whose disk has left the system, and an LVM, LUKS or RAID device that holds such a disk (`SMART` `UNKNOWN`; 1.72 had no row, or one with a blank `SMART`); a `/proc/self/mountinfo` that cannot be read (a chroot with no `/proc`); a run with nothing to judge but `N/A` (`Nothing was checked`), as with a pattern that matches only a covered mount on a volume (a partition's row still has its disk's `SMART`).
 - **Exit 1 where 1.72 passed over a full filesystem**: `/` whose source is `/dev/root` (a kernel that mounts its root itself; a btrfs there still has a row only with `-P`), and in a container the bind mounts from the host's LVM or LUKS devices; with `-A`, one on a partition of an NVMe disk under the kernel's own multipath (`READ` and `WRITE` are blank now, not `0 B/s`); on macOS, one of 2^32 blocks or more (16 TiB at 4 KiB a block), whose `SIZE` and `FSUSE%` now come from `diskutil`, where it answers.
 - **No longer exit 1**: a mounted image that was made full (ISO 9660, read-only UDF, squashfs, erofs, cramfs), and macOS's `/dev` with `-P` (`FSUSE%` is `N/A`, not `100%`); a health that smartctl could not read (`UNKNOWN!`, an NVMe health log it may not or cannot read), which is `UNKNOWN` or `DENIED`, exit 3; a pattern that is not a valid regular expression, exit 3 (2 without `--check`); on macOS, a volume over 16 TiB that 1.72 read as nearly full while it was not.
+- **No longer exit 3** (Linux): a filesystem on a disk that is hidden by a mount on a folder above it (`FSUSE%` `N/A`, not `ERROR`).
 
 Also new:
 
-- On Linux, a filesystem on a disk has `FSUSE%` `N/A` and no `SIZE` where another one is mounted over it, or over a folder above it. 1.72 showed, and judged, the size and use of the one on top, or read `ERROR`, exit 3 (for btrfs 1.73 still does).
+- On Linux, a filesystem on a disk has `FSUSE%` `N/A` and no `SIZE` where another one is mounted over it, or over a folder above it. 1.72 showed, and judged, the size and use of the one on top, or read `ERROR` (for btrfs and ZFS 1.73 still does).
 - A table that goes to a pipe or a file is whole, not cut to the terminal's width, unless `COLUMNS` is in the environment (as under `watch`).
 - Library: `MountEntry.OPTIONS` is gone; `MountEntry.DEV` (the device number of a filesystem on a disk), `MountEntry.READ_ONLY` and `lost_disks()` are new; `unanswered` can hold `'mount': None` on Linux; `compile_filter_pattern()` exits 2 by default, not 1.
 
