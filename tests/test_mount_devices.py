@@ -83,7 +83,8 @@ def test_nothing_is_lost_where_sysfs_lists_no_device(monkeypatch, capsys, tmp_pa
 
 
 def _numbers_and_use(monkeypatch, devices):
-    """Every mount 40% used; the st_dev of each path of devices, or the exception its stat raises."""
+    """Every mount 40% used; the st_dev of each path of devices, or the exception its stat raises (its statvfs too, where
+    nothing is there)."""
     real_stat = os.stat
 
     def stat(path, *a, **k):
@@ -92,9 +93,21 @@ def _numbers_and_use(monkeypatch, devices):
         if isinstance(devices[path], Exception):
             raise devices[path]
         return types.SimpleNamespace(st_dev=devices[path])
-    monkeypatch.setattr(statblk.os, "statvfs", lambda p: types.SimpleNamespace(
-        f_frsize=4096, f_bsize=4096, f_blocks=1000, f_bfree=600, f_bavail=600))
+
+    def statvfs(path):
+        if isinstance(devices.get(path), FileNotFoundError):
+            raise devices[path]
+        return types.SimpleNamespace(f_frsize=4096, f_bsize=4096, f_blocks=1000, f_bfree=600, f_bavail=600)
+    monkeypatch.setattr(statblk.os, "statvfs", statvfs)
     monkeypatch.setattr(statblk.os, "stat", stat)
+
+
+def test_a_path_with_nothing_there_is_a_covered_mount_only_where_a_disk_holds_the_mount(tmp_path):
+    gone = str(tmp_path / "gone")
+    with pytest.raises(statblk.CoveredMount):
+        statblk.get_statvfs_use_size(gone, dev=os.makedev(8, 17))
+    with pytest.raises(FileNotFoundError):  # btrfs, a network mount: nothing says whose the path was
+        statblk.get_statvfs_use_size(gone)
 
 
 @pytest.mark.parametrize("argv", [[], ["-P"]], ids=" ".join)
@@ -163,8 +176,9 @@ def test_a_volume_on_a_disk_that_has_left_the_system_is_unknown(monkeypatch, cap
     (os.makedev(8, 17), "40%", (0, [], "", "")),
     (os.makedev(0, 41), "N/A", (0, [], "", "")),  # an NFS or autofs /home over the disk's own
     (os.makedev(8, 1), "N/A", (0, [], "", "")),  # unmounted since the mounts were read: the path is the root filesystem's
+    (OSError(errno.ENOENT, "No such file or directory"), "N/A", (0, [], "", "")),  # under a mount on a folder above it
     (OSError(errno.EIO, "Input/output error"), "ERROR", (3, ["sdb1"], "T\n", "")),  # an xfs that shut itself down
-], ids=["its own", "covered", "unmounted", "stat fails"])
+], ids=["its own", "covered", "unmounted", "hidden", "stat fails"])
 def test_a_mount_that_another_one_covers_is_not_judged_by_the_others_use(monkeypatch, capsys, tmp_path, at_the_path, cell,
                                                                          expected):
     # statvfs goes by the path: up to 1.72 a covered mount's row showed, and was judged by, the use of the one over it.

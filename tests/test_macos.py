@@ -41,6 +41,12 @@ def test_parse_darwin_mount_line_with_spaces(line, source, mountpoint, fstype):
     assert (dev, ent.MOUNTPOINT, ent.FSTYPE) == (source, mountpoint, fstype)
 
 
+def test_darwin_a_read_only_mount_says_so():
+    line = "/dev/disk6 on /Volumes/IMAGE (udf, local, nodev, nosuid, read-only, noowners)"
+    assert statblk.parse_darwin_mount_line(line)[1].READ_ONLY is True
+    assert statblk.parse_darwin_mount_line(line.replace("read-only, ", ""))[1].READ_ONLY is False
+
+
 def test_darwin_mounts_with_spaces_are_rows_and_their_use_is_read(monkeypatch):
     mount = MACOS26_MOUNT + ["//me@nas/My Share on /Volumes/My Share (smbfs, nodev, nosuid, mounted by me)",
                              "/dev/disk4s1 on /Volumes/Backup (old) (msdos, local, nodev, nosuid, noowners)"]

@@ -10,6 +10,7 @@ Run embedded doctests::
     python -m doctest statblk.py -v
 """
 import argparse
+import functools
 import os
 import re
 import shutil
@@ -559,15 +560,20 @@ _HUNG_STATVFS = {}
 STATVFS_MIN_WAIT = 0.5
 
 class CoveredMount(OSError):
-	"""Another filesystem answers at the mount's path: one mounted over it, or it was unmounted since the mounts were read."""
+	"""The mount's path does not lead to it: another filesystem is mounted over it or over a folder above it, or it was
+	unmounted since the mounts were read."""
 
 def _statvfs(mountpoint, dev):
-	"""os.statvfs of the filesystem of device number dev (None: whichever is there). It goes by the path, so it would answer
-	for another filesystem that is there instead: CoveredMount then."""
-	st = os.statvfs(mountpoint)
-	if dev is not None and os.stat(mountpoint).st_dev != dev:
-		raise CoveredMount(f"another filesystem is at {mountpoint}")
-	return st
+	"""os.statvfs of the filesystem of device number dev (None: whichever is there). It goes by the path, where another
+	filesystem can answer instead, or nothing be (one mounted over /srv has no /srv/data): CoveredMount then."""
+	try:
+		st = os.statvfs(mountpoint)
+		if dev is None or os.stat(mountpoint).st_dev == dev:
+			return st
+	except FileNotFoundError:
+		if dev is None:
+			raise
+	raise CoveredMount(f"another filesystem, or nothing, is at {mountpoint}")
 
 def _statvfs_with_timeout(mountpoint, timeout, dev=None):
 	"""_statvfs that gives up after `timeout` seconds (dead NFS/CIFS server).
@@ -635,6 +641,8 @@ def macos_use_size(usage, space):
 
 	>>> macos_use_size((1000, 350, 650), (1000, 650)), macos_use_size((1000, 350, 650), None)
 	((1000, 350, 650), (1000, 350, 650))
+	>>> macos_use_size((1000, 350, 600), (1000, 650))  # the same total: statvfs's, which leaves out what only root may write
+	(1000, 350, 600)
 	>>> macos_use_size((4397836754944, 4098847424512, 298989330432), (21990022799360, 21987870756864))
 	(21990022799360, 2152042496, 21987870756864)
 	>>> macos_use_size((10 ** 12, 10 ** 12, 0), (4 * 10 ** 12, 3 * 10 ** 12))  # a quota of 1 TB in a container of 4, used up
@@ -691,8 +699,10 @@ def read_size(sysfs_block_path):
 		return None
 
 # DEV: the device number (st_dev) of a filesystem that the kernel says a disk holds, else None: a network or memory
-# filesystem, btrfs (its numbers are its own), and any on macOS, whose mount does not say.
-MountEntry = namedtuple("MountEntry", ["MOUNTPOINT", "FSTYPE", "DEV"])
+# filesystem, btrfs (its numbers are its own), and any on macOS, whose mount does not say. READ_ONLY: the filesystem itself is
+# (not only this mount of it), as an image always is.
+MountEntry = namedtuple("MountEntry", ["MOUNTPOINT", "FSTYPE", "DEV", "READ_ONLY"])
+MountEntry.__new__.__defaults__ = (False,)
 
 def parse_mountinfo_line(line):
 	"""Parse one /proc/self/mountinfo line into (device, MountEntry). The device is the one the kernel has under the line's
@@ -725,7 +735,7 @@ def parse_mountinfo_line(line):
 		device_name = '/dev/' + os.path.basename(os.path.realpath(by_number))
 	else:
 		device_name = _real_device(_decode_proc_path(parts[dash_idx + 2]))
-	return device_name, MountEntry(mount_point, fstype, os.makedev(major, minor) if major else None)
+	return device_name, MountEntry(mount_point, fstype, os.makedev(major, minor) if major else None, parts[-1].split(',')[0] == 'ro')
 
 def lost_disks(mount_table, block_devices):
 	"""The devices whose disk has left the system (a dead NVMe controller, a drive its HBA dropped, a pulled USB disk).
@@ -742,6 +752,7 @@ def lost_disks(mount_table, block_devices):
 	lost = {device for device, entries in mount_table.items()
 		if any(entry.DEV is not None or (entry.FSTYPE == 'btrfs' and device != '/dev/root') for entry in entries)
 		and os.path.dirname(device) == '/dev' and device not in block_devices and not os.path.exists(device)}
+	@functools.lru_cache(maxsize=None)  # each device once: with 50 volumes over 200 LUNs of 4 paths each refresh took 4 s without it
 	def holds_lost(device):
 		disk = get_partition_parent_name(device) or device  # a partition (md0p1) has no slaves of its own
 		slaves = os.path.join('/sys/class/block', os.path.basename(disk), 'slaves')
@@ -783,7 +794,8 @@ def parse_darwin_mount_line(line):
 		return None
 	device_name = _real_device(match.group(1))
 	# the filesystem type is the first of the options
-	return device_name, MountEntry(match.group(2), match.group(3).split(",")[0].strip(), None)
+	options = [option.strip() for option in match.group(3).split(",")]
+	return device_name, MountEntry(match.group(2), options[0], None, "read-only" in options)
 
 def parseMount(timeout=0, unanswered=None):
 	"""Map device -> [MountEntry]. timeout: seconds macOS's `mount` may go without output (0: no limit).
@@ -1142,8 +1154,8 @@ def keep_fstype(device_name, fstype, formated_only, show_squashfs):
 	return show_squashfs or not is_squashfs_loop(device_name, fstype)
 
 # Always 100% used, so there is no space to run out of: images, written once by the tool that makes them (macOS calls ISO 9660
-# cd9660; udf is Windows' and DVDs' images, and the rare disc or stick that is written to), and macOS's /dev.
-ALWAYS_FULL_FSTYPES = {'iso9660', 'cd9660', 'udf', 'squashfs', 'erofs', 'cramfs', 'devfs'}
+# cd9660), and macOS's /dev. And udf where it is read-only (Windows' and DVDs' images; a stick or a disk can be written to).
+ALWAYS_FULL_FSTYPES = {'iso9660', 'cd9660', 'squashfs', 'erofs', 'cramfs', 'devfs'}
 
 def df_use_percent(used_bytes, avail_bytes):
 	"""FSUSE% like GNU df Use%: used / (used + avail for non-root), rounded
@@ -1312,7 +1324,7 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 	a zero size, a blank FSTYPE whose source did not answer in full is not "no filesystem", and throughput not read
 	(macOS has none to read) is not idle. Such a row stays, with SIZE, FSTYPE, READ or WRITE blank. A pattern is matched
 	against what was read, so it can still drop a row whose value was not. A mount whose statvfs failed stays
-	too, with SIZE blank and FSUSE% ERROR (one that hung: TIMEOUT). One that another mount covers (Linux, a filesystem on a
+	too, with SIZE blank and FSUSE% ERROR (one that hung: TIMEOUT). One that another mount covers or hides (Linux, a filesystem on a
 	listed disk, not btrfs) has SIZE blank and FSUSE% N/A.
 
 	A mounted filesystem whose disk has left the system (lost_disks) has its row too, with SMART UNKNOWN: its FSUSE% is
@@ -1542,8 +1554,8 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 				size_bytes, used_bytes, avail_bytes = macos_use_size(usage, macos_info.get(device_name, {}).get('SPACE'))
 				if idle or (size_bytes == 0 and not show_zero_size_devices):
 					continue
-				device_properties['FSUSE%'] = ('N/A' if mount_entry.FSTYPE in ALWAYS_FULL_FSTYPES
-					else df_use_percent(used_bytes, avail_bytes))
+				full_by_design = mount_entry.FSTYPE in ALWAYS_FULL_FSTYPES or (mount_entry.FSTYPE == 'udf' and mount_entry.READ_ONLY)
+				device_properties['FSUSE%'] = 'N/A' if full_by_design else df_use_percent(used_bytes, avail_bytes)
 				device_properties['SIZE'] = format_size(size_bytes, print_bytes, use_1024)
 				output_list.append([device_properties[output_field] for output_field in output_fields])
 		elif not idle:

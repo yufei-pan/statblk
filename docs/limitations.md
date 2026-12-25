@@ -25,7 +25,9 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: someone runs statblk where `/proc` hides the stuck one on a host with a dying disk, an operator reports a
   disk with two stuck smartctl, or a healthy disk reads `TIMEOUT` at `-t 0`.
 - Approved: 2026-10-29, the user chose "Known limitation (Recommended)" (`hidepid` and containers). The rest: chief's
-  decisions C805 and C809, 2026-12-15 (not the user's words; the user may reverse them, and was to be told, as they touch
+  decisions C805 (option (A), a known limitation with one README clause) and C809 (C805 stands on the corrected basis, the
+  `-t 0` case being worse than 1.70 too, said plainly where `-t 0` is described), 2026-12-15 (not the user's words; the
+  user may reverse them, and was to be told, as they touch
   the release gate of 2026-11-09). Undo: "bring back a record of the disks whose smartctl a refresh could not end", or
   "take the 60-second age rule at -t 0 out of statblk again". Joined from two entries in 1.73; that every refresh on macOS leaves one
   more: C1347, 2026-12-25, a chief's decision too. Undo: "statblk must not leave a stuck smartctl behind on macOS".
@@ -83,3 +85,31 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: an operator reports it, or lsblk's answer comes before the starts for another reason.
 - Approved: chief's decision C804, 2026-12-15 (not the user's words; the user may reverse it): option (A), a known
   limitation with the README sentence 1.72 has. Undo: "wait for lsblk before statblk starts smartctl".
+
+### A btrfs under another mount, on several disks, or with the source `/dev/root` can read healthy
+- Kind: deferred
+- What the operator sees: three cases, all as in 1.72. A btrfs that another filesystem is mounted over has the `SIZE` and
+  `FSUSE%` of the one on top, so a full one can pass `--check` (or, where the path is gone under the one on top, `ERROR`,
+  exit 3). A btrfs on several disks has `SMART` `UNKNOWN` only when the disk its source names has left the system, not
+  when another has (statbtrfs tells). A btrfs `/` that the kernel mounted itself, with the source `/dev/root`, has a row
+  only with `-P`, so a full one passes.
+- Why: statblk tells both a mount's disk and what is mounted over it by the mount's device number, and btrfs's is no disk's.
+  With `-P` a covered network or memory filesystem reads as the first case too.
+- Revisit when: the next version: the mount and parent ids in `/proc/self/mountinfo` tell what covers what, for every
+  filesystem.
+
+### A redundant md array that has dropped a disk reads healthy
+- Kind: deferred
+- What the operator sees: a disk of a RAID 1, 5, 6 or 10 leaves the system, and mdadm's udev rule takes it out of the array:
+  the disk has no row any more, the array's `SMART` is blank as ever, and `--check` exits 0 where the rest is healthy.
+  `mdadm --monitor` reports it. As in 1.72.
+- Why: the array keeps no link to a disk it has dropped. `/sys/block/mdN/md/degraded` counts them, and statblk does not
+  read it yet.
+- Revisit when: the next version.
+
+### A multipath disk with no path left may read healthy
+- Kind: deferred
+- What the operator sees: not measured. Where every path of a multipath disk is gone, the row of what is mounted on it
+  probably has a blank `SMART`, and `--check` exits 0. As in 1.72.
+- Why: from memory of multipathd, it loads the disk's map anew with no path in it, so no link in `slaves` leads nowhere.
+- Revisit when: the next version; measure it first.
