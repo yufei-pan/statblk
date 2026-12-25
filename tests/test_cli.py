@@ -397,3 +397,21 @@ def test_a_table_is_cut_to_the_terminals_width_only_on_a_terminal(to, argv, colu
         os.close(slave)
     assert done.returncode == 0 and b"sda" in out, done.stderr
     assert (b"S" * 30 + b"END" in out) is whole
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_a_parent_that_ignores_sigchld_hides_no_failed_command(tmp_path):
+    # It is ignored through exec too, and the kernel then drops a command's exit status: without main()'s first line each
+    # of these counts as one that answered, and --check calls what it could not read healthy.
+    commands = ["mount", "diskutil"] if sys.platform == "darwin" else ["lsblk"]
+    for name in commands:
+        (tmp_path / name).write_text("#!/bin/sh\nexit 1\n")
+        (tmp_path / name).chmod(0o755)
+    env = dict(os.environ, PATH=str(tmp_path) + os.pathsep + os.environ.get("PATH", ""))
+    ignore = "import os, signal, sys; signal.signal(signal.SIGCHLD, signal.SIG_IGN); os.execv(sys.argv[1], sys.argv[1:])"
+    done = subprocess.run([sys.executable, "-c", ignore, sys.executable, str(ROOT / "statblk.py"),
+                           "--check", "-x", "SMART", "-t", "30", "."],  # a pattern: any command's answer counts
+                          env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=120)
+    for name in commands:
+        assert statblk.cut_note(name, 30, 1) in done.stderr, done.stderr
+    assert done.returncode in (1, 3)  # 1 where this machine has a filesystem over 90%

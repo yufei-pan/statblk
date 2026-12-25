@@ -14,6 +14,7 @@ import functools
 import os
 import re
 import shutil
+import signal
 import socket
 import stat
 import sys
@@ -1765,6 +1766,9 @@ def rows_to_objects(rows):
 
 
 def main():
+	# Where the program that started statblk ignores SIGCHLD, so does statblk, and the kernel drops each command's exit status: all of
+	# them would count as ones that worked.
+	signal.signal(signal.SIGCHLD, signal.SIG_DFL)
 	parser = argparse.ArgumentParser(description="Gather disk and partition info for block devices.",
 		epilog="READ/WRITE: the first query shows each device's since-boot average (bytes / time spent on I/O, idle time left out), i.e. its typical work pattern, not a real-time rate; later watch refreshes show live rates (a device that /sys/class/block stops listing for one refresh starts over with its since-boot average when it returns).")
 	parser.add_argument('-j','--json', help="Produce JSON output (list of rows, header first)", action="store_true")

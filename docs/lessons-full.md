@@ -95,3 +95,9 @@ entries go last, in the same commit as the change:
 - Why we had to change: the row read as idle, -A hid it, and `statblk --check -A` passed over its filesystem however full it was.
 - Original design was wrong because: a division that could not be made was answered with 0, a measured value.
 - Lesson: what could not be computed is blank, never the value that means "nothing happened", since a filter acts on it.
+
+## 2026-12-25 statblk 1.73: a program sets the signals it depends on
+- Changed: `main()` first sets SIGCHLD to its default. A library caller's own setting is left as it is.
+- Why we had to change: started by a program that ignores SIGCHLD, statblk ignores it too, and the kernel drops the exit status of each command it runs: every one that ran counted as exit 0. A failed `lsblk`, `mount` or `diskutil` was not named, and `statblk --check` with a pattern printed nothing and exited 0 (run with a stand-in `lsblk`).
+- Original design was wrong because: it took the signals for being at their defaults, and they are what the parent left.
+- Lesson: a program that reads exit statuses sets SIGCHLD to its default as its first step. Do it in the program, not in a library, whose caller may use the signal.
