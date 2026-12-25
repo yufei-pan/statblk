@@ -554,8 +554,16 @@ _HUNG_STATVFS = {}
 # known to hang adds nothing). Network mounts add their round trip (not measured here).
 STATVFS_MIN_WAIT = 0.5
 
-def _statvfs_with_timeout(mountpoint, timeout):
-	"""os.statvfs that gives up after `timeout` seconds (dead NFS/CIFS server).
+def _statvfs(mountpoint, dev):
+	"""os.statvfs of the filesystem of device number dev (None: whichever is there). It goes by the path, so where another
+	filesystem is mounted over that one it would answer for the other: an OSError then."""
+	st = os.statvfs(mountpoint)
+	if dev is not None and os.stat(mountpoint).st_dev != dev:
+		raise OSError(f"another filesystem is mounted over the one at {mountpoint}")
+	return st
+
+def _statvfs_with_timeout(mountpoint, timeout, dev=None):
+	"""_statvfs that gives up after `timeout` seconds (dead NFS/CIFS server).
 
 	Returns None on timeout. The blocked thread can't be cancelled, so it is
 	remembered and later calls for that mountpoint return None right away
@@ -577,7 +585,7 @@ def _statvfs_with_timeout(mountpoint, timeout):
 	done.acquire()
 	def run():
 		try:
-			result['st'] = os.statvfs(mountpoint)
+			result['st'] = _statvfs(mountpoint, dev)
 		except Exception as e:
 			result['error'] = e
 		finally:
@@ -590,20 +598,20 @@ def _statvfs_with_timeout(mountpoint, timeout):
 		raise result['error']
 	return result['st']
 
-def get_statvfs_use_size(mountpoint, timeout=None):
+def get_statvfs_use_size(mountpoint, timeout=None, dev=None):
 	"""Return (total_bytes, used_bytes, avail_bytes) like GNU df, or None if
 	statvfs did not answer within `timeout` seconds (None = wait forever).
 	An error statvfs answers with (EIO, a dead FUSE mount, a directory this user cannot search) is raised: it is
-	no size of 0.
+	no size of 0. So is one where the filesystem at mountpoint is not dev's (_statvfs).
 
 	used = (f_blocks - f_bfree) * frsize  — actual allocated blocks, not counting
 	root-reserved space as used. avail = f_bavail * frsize (space non-root can use).
 	FSUSE% should be used / (used + avail), matching df Use%.
 	"""
 	if timeout is None:
-		st = os.statvfs(mountpoint)
+		st = _statvfs(mountpoint, dev)
 	else:
-		st = _statvfs_with_timeout(mountpoint, timeout)
+		st = _statvfs_with_timeout(mountpoint, timeout, dev)
 		if st is None:
 			return None
 	block_size = st.f_frsize if st.f_frsize > 0 else st.f_bsize
@@ -657,8 +665,9 @@ def read_size(sysfs_block_path):
 	except (TypeError, ValueError):
 		return None
 
-# ON_DISK: whether the kernel says a disk holds the filesystem (Linux; False on macOS, which does not say).
-MountEntry = namedtuple("MountEntry", ["MOUNTPOINT", "FSTYPE", "ON_DISK"])
+# DEV: the device number (st_dev) of a filesystem that the kernel says a disk holds, else None: a network or memory
+# filesystem, btrfs (its numbers are its own), and any on macOS, whose mount does not say.
+MountEntry = namedtuple("MountEntry", ["MOUNTPOINT", "FSTYPE", "DEV"])
 
 def parse_mountinfo_line(line):
 	"""Parse one /proc/self/mountinfo line into (device, MountEntry). The device is the one the kernel has under the line's
@@ -667,10 +676,10 @@ def parse_mountinfo_line(line):
 	mounts its root itself writes /dev/root.
 
 	>>> dev, ent = parse_mountinfo_line('998 997 0:34 /root / rw,relatime - btrfs /dev/sda3 rw')
-	>>> dev, ent.MOUNTPOINT, ent.FSTYPE, ent.ON_DISK
-	('/dev/sda3', '/', 'btrfs', True)
-	>>> parse_mountinfo_line('40 30 0:40 / /mnt/nfs rw - nfs4 server:/export rw')[1].ON_DISK
-	False
+	>>> dev, ent.MOUNTPOINT, ent.FSTYPE, ent.DEV
+	('/dev/sda3', '/', 'btrfs', None)
+	>>> parse_mountinfo_line('85 40 8:17 / /data rw - xfs /dev/sdb1 rw')[1].DEV == os.makedev(8, 17)
+	True
 	>>> parse_mountinfo_line('too short') is None
 	True
 	"""
@@ -685,13 +694,13 @@ def parse_mountinfo_line(line):
 	if dash_idx < 6 or dash_idx + 2 >= len(parts):
 		return None
 	number, mount_point, fstype = parts[2], _decode_proc_path(parts[4]), parts[dash_idx + 1]
-	numbered = not number.startswith('0:')
+	major, minor = (int(part) for part in number.split(':'))
 	by_number = os.path.join(SYS_DEV_BLOCK, number)
-	if numbered and os.path.exists(by_number):
+	if major and os.path.exists(by_number):
 		device_name = '/dev/' + os.path.basename(os.path.realpath(by_number))
 	else:
 		device_name = _real_device(_decode_proc_path(parts[dash_idx + 2]))
-	return device_name, MountEntry(mount_point, fstype, numbered or fstype == 'btrfs')
+	return device_name, MountEntry(mount_point, fstype, os.makedev(major, minor) if major else None)
 
 def lost_disks(mount_table, block_devices):
 	"""The devices whose disk has left the system (a dead NVMe controller, a drive its HBA dropped, a pulled USB disk).
@@ -700,7 +709,8 @@ def lost_disks(mount_table, block_devices):
 	  stay while they are mounted.
 	- A device-mapper or md device (LVM, LUKS, RAID) made on one: it stays, and so does its link to the disk in
 	  /sys/class/block/<device>/slaves, which then leads nowhere."""
-	lost = {device for device, entries in mount_table.items() if any(entry.ON_DISK for entry in entries)
+	lost = {device for device, entries in mount_table.items()
+		if any(entry.DEV is not None or entry.FSTYPE == 'btrfs' for entry in entries)
 		and os.path.dirname(device) == '/dev' and device not in block_devices and not os.path.exists(device)}
 	for device in block_devices:
 		slaves = os.path.join('/sys/class/block', os.path.basename(device), 'slaves')
@@ -742,7 +752,7 @@ def parse_darwin_mount_line(line):
 		return None
 	device_name = _real_device(match.group(1))
 	# the filesystem type is the first of the options
-	return device_name, MountEntry(match.group(2), match.group(3).split(",")[0].strip(), False)
+	return device_name, MountEntry(match.group(2), match.group(3).split(",")[0].strip(), None)
 
 def parseMount(timeout=0, unanswered=None):
 	"""Map device -> [MountEntry]. timeout: seconds macOS's `mount` may go without output (0: no limit).
@@ -1467,7 +1477,8 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 				device_properties['MOUNTPOINT'] = mount_entry.MOUNTPOINT
 				statvfs_wait = None if deadline is None else max(_remaining(deadline), STATVFS_MIN_WAIT)
 				try:
-					usage = get_statvfs_use_size(device_properties['MOUNTPOINT'], timeout=statvfs_wait)
+					usage = get_statvfs_use_size(device_properties['MOUNTPOINT'], timeout=statvfs_wait,
+						dev=mount_entry.DEV if listed else None)  # (GPFS's number is not a listed device's)
 					not_read = 'TIMEOUT'  # statvfs gave no answer in time
 				except Exception as e:
 					debug_exc('statvfs', e)

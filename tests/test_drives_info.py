@@ -18,7 +18,7 @@ PASSED = ["SMART overall-health self-assessment test result: PASSED"]
 
 
 def _mount_table(device="/dev/sda1", mp="/data"):
-    return defaultdict(list, {device: [statblk.MountEntry(mp, "ext4", True)]})
+    return defaultdict(list, {device: [statblk.MountEntry(mp, "ext4", None)]})
 
 
 def _patch_linux_basics(monkeypatch, devices=None, mounts=None):
@@ -32,7 +32,7 @@ def _patch_linux_basics(monkeypatch, devices=None, mounts=None):
     monkeypatch.setattr(
         statblk,
         "get_statvfs_use_size",
-        lambda mp, timeout=None: (1000, 350, 650),  # total, used, avail → 35% ceil? 3500/1000=35 exact
+        lambda mp, timeout=None, **k: (1000, 350, 650),  # total, used, avail → 35% ceil? 3500/1000=35 exact
     )
     # throughput: finite then zeros
     def fake_tpt(_path):
@@ -76,7 +76,7 @@ def test_output_and_exclude_columns(monkeypatch):
 def test_filter_patterns(monkeypatch):
     _patch_linux_basics(monkeypatch, devices=["/dev/sda1", "/dev/nvme0n1"])
     mounts = _mount_table("/dev/sda1", "/")
-    mounts["/dev/nvme0n1"] = [statblk.MountEntry("/mnt", "xfs", True)]
+    mounts["/dev/nvme0n1"] = [statblk.MountEntry("/mnt", "xfs", None)]
     monkeypatch.setattr(statblk, "parseMount", lambda timeout=0, unanswered=None: mounts)
     fake = FakeCmdResult([], 0)
     monkeypatch.setattr(statblk.multiCMD, "run_command", lambda *a, **k: fake)
@@ -90,7 +90,7 @@ def test_filter_patterns(monkeypatch):
 def test_invert_match_row_filter(monkeypatch):
     _patch_linux_basics(monkeypatch, devices=["/dev/sda1", "/dev/nvme0n1"])
     mounts = _mount_table("/dev/sda1", "/")
-    mounts["/dev/nvme0n1"] = [statblk.MountEntry("/mnt", "xfs", True)]
+    mounts["/dev/nvme0n1"] = [statblk.MountEntry("/mnt", "xfs", None)]
     monkeypatch.setattr(statblk, "parseMount", lambda timeout=0, unanswered=None: mounts)
     fake = FakeCmdResult([], 0)
     monkeypatch.setattr(statblk.multiCMD, "run_command", lambda *a, **k: fake)
@@ -110,8 +110,8 @@ def test_invert_match_devname_only(monkeypatch):
     mounts = defaultdict(
         list,
         {
-            "/dev/sda1": [statblk.MountEntry("/mnt/nvme-backup", "ext4", True)],
-            "/dev/nvme0n1": [statblk.MountEntry("/", "xfs", True)],
+            "/dev/sda1": [statblk.MountEntry("/mnt/nvme-backup", "ext4", None)],
+            "/dev/nvme0n1": [statblk.MountEntry("/", "xfs", None)],
         },
     )
     _patch_linux_basics(
@@ -208,8 +208,8 @@ def test_best_only_picks_shortest_mount(monkeypatch):
         list,
         {
             "/dev/sda1": [
-                statblk.MountEntry("/data/long/path", "ext4", True),
-                statblk.MountEntry("/data", "ext4", True),
+                statblk.MountEntry("/data/long/path", "ext4", None),
+                statblk.MountEntry("/data", "ext4", None),
             ]
         },
     )
@@ -247,8 +247,8 @@ def test_match_devname_only(monkeypatch):
     mounts = defaultdict(
         list,
         {
-            "/dev/sda1": [statblk.MountEntry("/mnt/nvme-backup", "ext4", True)],
-            "/dev/nvme0n1": [statblk.MountEntry("/", "xfs", True)],
+            "/dev/sda1": [statblk.MountEntry("/mnt/nvme-backup", "ext4", None)],
+            "/dev/nvme0n1": [statblk.MountEntry("/", "xfs", None)],
         },
     )
     _patch_linux_basics(
@@ -297,8 +297,8 @@ def test_pseudo_adds_mount_table_keys(monkeypatch):
     mounts = defaultdict(
         list,
         {
-            "/dev/sda1": [statblk.MountEntry("/data", "ext4", True)],
-            "tmpfs": [statblk.MountEntry("/tmp", "tmpfs", False)],
+            "/dev/sda1": [statblk.MountEntry("/data", "ext4", None)],
+            "tmpfs": [statblk.MountEntry("/tmp", "tmpfs", None)],
         },
     )
     _patch_linux_basics(monkeypatch, devices=["/dev/sda1"], mounts=mounts)
@@ -605,8 +605,8 @@ def test_active_only_leaves_an_idle_unmounted_disk_out_before_its_smartctl_start
 
 
 @pytest.mark.parametrize("usage, kept", [
-    (lambda mp, timeout=None: (1000, 350, 650), []),
-    (lambda mp, timeout=None: None, [["sda", "OK", "TIMEOUT"]]),
+    (lambda mp, timeout=None, **k: (1000, 350, 650), []),
+    (lambda mp, timeout=None, **k: None, [["sda", "OK", "TIMEOUT"]]),
 ], ids=["statvfs answers: idle, dropped", "statvfs hangs: stays shown"])
 def test_active_only_still_reads_smart_for_an_idle_mounted_disk(tmp_path, monkeypatch, usage, kept):
     # a mount's idle test comes after its statvfs, which can hang, and a mount that failed stays shown under -A: its disk
@@ -674,7 +674,7 @@ def test_a_device_whose_node_goes_as_the_starts_begin_still_has_its_smartctl_joi
 def test_hung_mount_shown_as_timeout(monkeypatch):
     mounts = _mount_table("/dev/sda1", "/mnt/nfs-gone")
     _patch_linux_basics(monkeypatch, mounts=mounts)
-    monkeypatch.setattr(statblk, "get_statvfs_use_size", lambda mp, timeout=None: None)
+    monkeypatch.setattr(statblk, "get_statvfs_use_size", lambda mp, timeout=None, **k: None)
     _patch_multicmd(monkeypatch, FakeCmdResult([], 0))
     rows = statblk.get_drives_info(output="NAME,SIZE,FSUSE%,MOUNTPOINT", timeout=2)
     assert rows[1:] == [["sda1", "", "TIMEOUT", "/mnt/nfs-gone"]]
@@ -687,7 +687,7 @@ def test_mount_whose_statvfs_fails_shown_as_error(monkeypatch, error):
     mounts = _mount_table("/dev/sda1", "/mnt/dead")
     _patch_linux_basics(monkeypatch, mounts=mounts)
 
-    def failing(mountpoint, timeout=None):
+    def failing(mountpoint, timeout=None, **k):
         raise error
 
     monkeypatch.setattr(statblk, "get_statvfs_use_size", failing)
@@ -812,7 +812,7 @@ def test_devname_filter_matches_the_name_shown_and_the_path(tmp_path, monkeypatc
 def test_devname_filter_on_a_pseudo_mount_matches_its_source(monkeypatch):
     # -P: a network or pseudo filesystem's device is its mount source, shown as it is; no part of it is a name of its
     # own (`-D '^export$'` does not match server:/export).
-    mounts = defaultdict(list, {"server:/export": [statblk.MountEntry("/mnt/nfs", "nfs", False)]})
+    mounts = defaultdict(list, {"server:/export": [statblk.MountEntry("/mnt/nfs", "nfs", None)]})
     _patch_linux_basics(monkeypatch, devices=["/dev/sda1"], mounts=mounts)
     monkeypatch.setattr(statblk, "is_block_device", lambda p: p.startswith("/dev/"))
     _patch_multicmd(monkeypatch, FakeCmdResult([], 0))
@@ -826,9 +826,9 @@ def _squashfs_mounts():
     return defaultdict(
         list,
         {
-            "/dev/loop0": [statblk.MountEntry("/snap/core22/2437", "squashfs", True)],
-            "/dev/loop1": [statblk.MountEntry("/mnt/image", "ext4", True)],
-            "/dev/sdb1": [statblk.MountEntry("/mnt/live", "squashfs", True)],
+            "/dev/loop0": [statblk.MountEntry("/snap/core22/2437", "squashfs", None)],
+            "/dev/loop1": [statblk.MountEntry("/mnt/image", "ext4", None)],
+            "/dev/sdb1": [statblk.MountEntry("/mnt/live", "squashfs", None)],
         },
     )
 
@@ -913,10 +913,10 @@ def test_active_only_keeps_the_pseudo_rows(monkeypatch):
     # -A filters the devices whose throughput it can read; a -P filesystem (tmpfs, nfs) has none, so it stays, as on
     # macOS. 1.63 dropped every -P row on Linux.
     mounts = defaultdict(list, {
-        "/dev/sda1": [statblk.MountEntry("/data", "ext4", True)],
-        "/dev/sdb1": [statblk.MountEntry("/idle", "ext4", True)],
-        "tmpfs": [statblk.MountEntry("/tmp", "tmpfs", False)],
-        "server:/export": [statblk.MountEntry("/mnt/nfs", "nfs4", False)],
+        "/dev/sda1": [statblk.MountEntry("/data", "ext4", None)],
+        "/dev/sdb1": [statblk.MountEntry("/idle", "ext4", None)],
+        "tmpfs": [statblk.MountEntry("/tmp", "tmpfs", None)],
+        "server:/export": [statblk.MountEntry("/mnt/nfs", "nfs4", None)],
     })
     _patch_linux_basics(monkeypatch, devices=["/dev/sda1", "/dev/sdb1"], mounts=mounts)
     monkeypatch.setattr(statblk, "is_block_device", lambda p: p.startswith("/dev/"))
@@ -1034,7 +1034,7 @@ def test_active_only_keeps_an_idle_devices_mount_that_failed(monkeypatch, statvf
     _patch_linux_basics(monkeypatch, devices=["/dev/sda1", "/dev/sda2"], mounts=_mount_table("/dev/sda1", "/mnt/a"))
     monkeypatch.setattr(statblk, "get_read_write_rate_throughput_iter", lambda p: iter(lambda: (0, 0), None))
 
-    def usage(mountpoint, timeout=None):
+    def usage(mountpoint, timeout=None, **k):
         if statvfs == "error":
             raise PermissionError(errno.EACCES, "denied")
         return None if statvfs == "hang" else (1000, 350, 650)

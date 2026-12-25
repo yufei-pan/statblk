@@ -50,7 +50,7 @@ def test_mountinfo_mountpoint_with_no_break_space_and_ideographic_space():
     # The kernel escapes only space, tab, newline and backslash; str.split() also cut a mount point at U+00A0 or U+3000,
     # so the row got a wrong mount point (and a wrong FSUSE%).
     dev, ent = statblk.parse_mountinfo_line("100 99 8:1 / /mnt/a\u00a0b\u3000c rw,relatime - ext4 /dev/sdz1 rw")
-    assert (dev, ent.MOUNTPOINT, ent.FSTYPE, ent.ON_DISK) == ("/dev/sdz1", "/mnt/a\u00a0b\u3000c", "ext4", True)
+    assert (dev, ent.MOUNTPOINT, ent.FSTYPE, ent.DEV) == ("/dev/sdz1", "/mnt/a\u00a0b\u3000c", "ext4", os.makedev(8, 1))
 
 
 def test_build_symlink_dict_decodes_udev_escapes(tmp_path):

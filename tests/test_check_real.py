@@ -642,7 +642,7 @@ def test_the_deadline_runs_on_the_monotonic_clock_and_a_start_is_compared_on_the
             return sdb
         return healthy(command, *a, **k)
 
-    def statvfs(mountpoint, timeout=None):
+    def statvfs(mountpoint, timeout=None, **k):
         statvfs_waits.append(timeout)
         clock.now += 0.5
         return 1000, 350, 650

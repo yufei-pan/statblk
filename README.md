@@ -46,7 +46,7 @@ By default every column that has data is shown (a column that is empty for every
 | `NAME` | Block device name (device-mapper devices show their `/dev/mapper` name, e.g. `pve-root`) |
 | `FSTYPE` | Filesystem type |
 | `SIZE` | Device or filesystem size |
-| `FSUSE%` | Filesystem space used (mounted entries); `TIMEOUT` for a mount that didn't answer (e.g. dead NFS server), `ERROR` for one whose `statvfs` failed (e.g. `EIO`, a directory you cannot search): both have no `SIZE`; `N/A` where there is no space to run out of (an ISO or squashfs image, which nobody can write) |
+| `FSUSE%` | Filesystem space used (mounted entries); `TIMEOUT` for a mount that didn't answer (e.g. dead NFS server), `ERROR` for one whose `statvfs` failed (e.g. `EIO`, a directory you cannot search) or that another mount covers: both have no `SIZE`; `N/A` where there is no space to run out of (an ISO or squashfs image, which nobody can write) |
 | `MOUNTPOINT` | Mount path |
 | `SMART` | SMART health: `OK`, `STANDBY` (spun-down drive, not woken), a failure such as `FAILED!`, `TIMEOUT` (smartctl stuck, or an earlier one on the disk still is), or why it couldn't be read (`NO SMARTCTL`, `DENIED`, `UNKNOWN`; `UNKNOWN` also for a mounted filesystem, or an LVM, LUKS or RAID device, whose disk has left the system). Blank for devices without SMART (loop, dm, md, zram, nbd) |
 | `LABEL` | Volume label |
@@ -181,7 +181,8 @@ Uses `diskutil` and `mount`, found in `/usr/sbin` and `/sbin` too when `PATH` la
 - On Linux, a `/proc/self/mountinfo` that cannot be read (a chroot with no `/proc`) is said on stderr, and `--check` exits 3 where nothing else is wrong. 1.72 showed no mounts, said nothing and exited 0.
 - A table that goes to a pipe or a file is no longer cut to the width of the terminal the command was typed in: `statblk | grep SERIAL` finds every disk, and `statblk | less` shows long lines. 1.72 needed `-R` for that.
 - The `FSUSE%` of a filesystem nobody can write (ISO 9660, squashfs, erofs, cramfs) is `N/A`. 1.72 showed `100%`, so `--check` exited 1 on every run of a host with an ISO mounted.
-- Library: `MountEntry.OPTIONS`, which nothing read, is gone; `MountEntry.ON_DISK` says whether the kernel has the filesystem on a disk, and `lost_disks()` names the devices whose disk is gone.
+- On Linux, the row of a filesystem that has another one mounted over it at the same place has `FSUSE%` `ERROR` and no `SIZE`, and `--check` exits 3. 1.72 showed, and judged, the size and use of the one over it. (Not btrfs, whose numbers are its own.)
+- Library: `MountEntry.OPTIONS`, which nothing read, is gone; `MountEntry.DEV` is the device number of a filesystem on a disk, else None (btrfs too), and `lost_disks()` names the devices whose disk is gone.
 
 ## Upgrading to 1.72 from 1.71
 

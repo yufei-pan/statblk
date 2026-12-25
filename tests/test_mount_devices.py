@@ -2,6 +2,7 @@
 /sys/dev/block), and what --check says of a mounted filesystem whose disk has left the system. The devices are
 test_check_real's: sda1 is mounted at /, sdb is healthy too unless a case says so."""
 import os
+import types
 
 import pytest
 
@@ -118,3 +119,25 @@ def test_a_volume_on_a_disk_that_has_left_the_system_is_unknown(monkeypatch, cap
             disk.mkdir(parents=True)
     redirect_sys_class_block(tmp_path, monkeypatch)
     assert _run(monkeypatch, capsys, ["--check", "-t", "2"], run) == expected
+
+
+@pytest.mark.parametrize("over, expected", [
+    ((65, 1), (3, ["sdb1"], "T\n", "")),  # another filesystem is mounted over sdb1's
+    ((8, 17), (0, [], "", "")),
+], ids=["covered", "not covered"])
+def test_a_mount_that_another_one_covers_is_not_judged_by_the_others_use(monkeypatch, capsys, tmp_path, over, expected):
+    # statvfs goes by the path: up to 1.72 a covered mount's row showed the size and use of the filesystem over it.
+    run = _host(monkeypatch, tmp_path, ROOT + "120 99 8:17 / /data rw,relatime - ext4 /dev/sdb1 rw\n",
+                numbers=(("8:1", "sda1"), ("8:17", "sdb1")))
+    real_stat = os.stat
+    devices = {"/": os.makedev(8, 1), "/data": os.makedev(*over)}
+    monkeypatch.setattr(statblk.os, "statvfs", lambda p: types.SimpleNamespace(
+        f_frsize=4096, f_bsize=4096, f_blocks=1000, f_bfree=600, f_bavail=600))
+    monkeypatch.setattr(statblk.os, "stat", lambda p, *a, **k: types.SimpleNamespace(st_dev=devices[p]) if p in devices
+                        else real_stat(p, *a, **k))
+    argv = ["--check", "-t", "2"]
+    assert _run(monkeypatch, capsys, argv, run, usage=statblk.get_statvfs_use_size) == expected
+    _code, [table], _out, _err = _run_tables(monkeypatch, capsys, ["-o", "NAME,SIZE,FSUSE%", "-t", "2", "-b"], run,
+                                             usage=statblk.get_statvfs_use_size)
+    assert ["sda1", str(4096 * 1000), "40%"] in table
+    assert (["sdb1", "", "ERROR"] if expected[0] else ["sdb1", str(4096 * 1000), "40%"]) in table
