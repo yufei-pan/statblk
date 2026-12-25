@@ -24,7 +24,7 @@ Optional shell tab completion:
 pip install 'statblk[completion]'
 ```
 
-Requires **Python 3.6+**. statblk carries a copy of [multiCMD](https://pypi.org/project/multiCMD/) (1.83): an installed multiCMD is used when it is at least as new, the copy otherwise.
+Requires **Python 3.6+**. statblk carries a copy of [multiCMD](https://pypi.org/project/multiCMD/) (1.85): an installed multiCMD is used when it is at least as new, the copy otherwise.
 
 ## Quick start
 
@@ -189,6 +189,7 @@ Also new:
 - On the first query, the `READ` or `WRITE` of a device that moved bytes in 0 ms of counted time (every md array on the 3.10 kernel of CentOS 7) is blank (`null` in `-J`), not `0 B/s`, and `-A` keeps it: 1.72 hid it as idle, so `--check -A` could pass over its full filesystem.
 - `-P` asks the system about no mount source outside `/dev/`: 1.72 looked each one up (a relative one in the current folder), and could hang there on a server that did not answer.
 - Started by a program that ignores SIGCHLD, statblk took every command that failed for one that worked: a failed `lsblk`, `mount` or `diskutil` was not named, and `--check` could exit 0 over it. It now sees the failure there too.
+- The embedded multiCMD is now 1.85. It runs whenever the installed multiCMD is older than 1.85, missing, or fails to import. Nothing statblk shows changes.
 - Library: `MountEntry.OPTIONS` is gone; `MountEntry.DEV` (the device number of a filesystem on a disk), `MountEntry.READ_ONLY` and `lost_disks()` are new; `unanswered` can hold `'mount': None` on Linux; `compile_filter_pattern()` exits 2 by default, not 1.
 
 ## Upgrading to 1.72 from 1.71
