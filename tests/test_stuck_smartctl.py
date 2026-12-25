@@ -55,6 +55,42 @@ def test_smartctl_sudo_ran_by_file_descriptor_is_found_by_argv0(tmp_path):
     assert statblk.find_stuck_smartctl(2, proc=str(tmp_path)) == {"/dev/sda"}
 
 
+@pytest.mark.parametrize("comm", ["smartctl.distri", "4"], ids=["comm", "by-descriptor"])
+def test_a_smartctl_that_a_wrapper_runs_under_another_name_is_found(tmp_path, comm):
+    # Debian's diversion: /usr/sbin/smartctl is a wrapper that execs smartctl.distrib, whose comm the kernel cuts at 15
+    # bytes. Up to 1.72 the stuck one was not seen, and every refresh left one more beside it.
+    make_proc_process(tmp_path, 41, ["/usr/sbin/smartctl.distrib", "-n", "standby", "-H", "/dev/sda"], age=30, comm=comm)
+    assert statblk.find_stuck_smartctl(2, proc=str(tmp_path)) == {"/dev/sda"}
+
+
+def test_a_name_that_only_begins_like_smartctl_is_another_program(tmp_path):
+    make_proc_process(tmp_path, 41, ["smartctld", "/dev/sda"], age=30, comm="smartctld")
+    make_proc_process(tmp_path, 42, ["/usr/bin/smartctl_exporter", "/dev/sdb"], age=30, comm="smartctl_export")
+    make_proc_process(tmp_path, 43, ["/usr/sbin/smartctl-all", "/dev/sdc"], age=30, comm="4")
+    assert statblk.find_stuck_smartctl(2, proc=str(tmp_path)) == set()
+
+
+def test_a_real_smartctl_behind_a_wrapper_is_found(tmp_path, monkeypatch):
+    # The kernel's own /proc: a shell wrapper named smartctl that execs a program named smartctl.distrib (Python here).
+    if not os.path.isdir("/proc/self"):
+        pytest.skip("no /proc")
+    (tmp_path / "smartctl.distrib").symlink_to(sys.executable)
+    wrapper = tmp_path / "smartctl"
+    wrapper.write_text('#!/bin/sh\nexec "%s" "$@"\n' % (tmp_path / "smartctl.distrib"))
+    wrapper.chmod(0o755)
+    monkeypatch.setattr(statblk, "_boot_seconds", REAL_BOOT_SECONDS)
+    disk = "/dev/statblk-test-no-such-disk"
+    proc = subprocess.Popen([str(wrapper), "-c", "import time; time.sleep(60)", disk])
+    try:
+        deadline = time.monotonic() + 10  # it counts once older than 0.5 s: a generous wait for a loaded host
+        while disk not in statblk.find_stuck_smartctl(0.5) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert disk in statblk.find_stuck_smartctl(0.5)
+    finally:
+        proc.kill()
+        proc.wait()
+
+
 def test_comm_with_parentheses_is_not_cut_at_the_first_one(tmp_path):
     # comm "smartctl) (x" must not be read as "smartctl" (cut at the first ')').
     make_proc_process(tmp_path, 41, ["smartctl", "-H", "/dev/sda"], age=30, comm="smartctl) (x")

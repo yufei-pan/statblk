@@ -1059,12 +1059,14 @@ def find_stuck_smartctl(older_than, proc='/proc'):
 			comm = stat[stat.index('(') + 1:stat.rindex(')')]
 			# sudo runs a command pinned by digest through its file descriptor (fexecve):
 			# before Linux 6.14 its comm is then that number, so argv[0] tells.
-			if comm != 'smartctl' and not comm.isdigit():
+			# smartctl.* too: what a wrapper execs under the name smartctl (Debian's
+			# diversion runs smartctl.distrib, whose comm is cut to smartctl.distri).
+			if comm.split('.')[0] != 'smartctl' and not comm.isdigit():
 				continue
 			starttime = int(stat.rsplit(')', 1)[1].split()[19])
 			if boot - starttime / clk_tck > older_than:
 				argv = read_text(os.path.join(proc, pid, 'cmdline')).split('\0')
-				if comm.isdigit() and os.path.basename(argv[0]) != 'smartctl':
+				if comm.isdigit() and os.path.basename(argv[0]).split('.')[0] != 'smartctl':
 					continue
 				stuck.update(os.path.realpath(a) for a in argv[1:] if a.startswith('/dev/'))
 		except (AttributeError, IndexError, OSError, ValueError):

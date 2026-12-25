@@ -83,3 +83,9 @@ entries go last, in the same commit as the change:
 - Why we had to change: all four came from readings of the released code. smartctl 7.4 prints `UNKNOWN!` where neither a disk's status nor its attributes can be read (a USB or SAT bridge); a host that mounts an ISO exited 1 on every run; a cron line with `'sd['` read as a dying disk.
 - Original design was wrong because: 1 is what a SMART text that no list holds gets (right for a vendor's failure string), what a full filesystem gets, and what `sys.exit(1)` gives by habit, and nobody had asked what else arrives by those three ways.
 - Lesson: for each way a check comes to its code for "problem", list what else can come that way (the tool's own "unknown", a thing that is made like that, another thing's value, a mistake in the command line), and give each of those its own answer.
+
+## 2026-12-25 statblk 1.73: a process is told by the name the kernel gives it, which a wrapper changes
+- Changed: a stuck smartctl is found also where it runs as `smartctl.*` (comm, or argv[0] where sudo ran it by its descriptor): its disk reads `TIMEOUT` and gets no new one.
+- Why we had to change: with `/usr/sbin/smartctl` diverted, the wrapper execs `smartctl.distrib`, whose comm is `smartctl.distri`; a smartctl stuck on a dying disk was passed over, and every refresh or `--check` started one more.
+- Original design was wrong because: it took the name statblk starts for the name the process has.
+- Lesson: a match on a process name allows for the forms the system gives it: cut at 15 bytes, and a diverted program's dotted name behind a wrapper.
