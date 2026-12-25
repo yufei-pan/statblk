@@ -150,6 +150,9 @@ def test_single_run_returns_success(monkeypatch):
 
 
 class _ClosedPipe:
+    def isatty(self):
+        return False
+
     def write(self, _s):
         raise BrokenPipeError()
 
@@ -349,3 +352,39 @@ def test_a_pattern_that_is_no_regular_expression_ends_the_run_before_anything_is
     out, err = capsys.readouterr()
     assert (ended.value.code, out) == (status, "")
     assert err.startswith("Invalid filter pattern: ")
+
+
+_A_WIDE_TABLE = """
+import sys
+sys.path.insert(0, sys.argv.pop(1))
+import statblk
+rows = [["NAME", "MODEL", "SERIAL"], ["sda", "M" * 60, "S" * 30 + "END"]]
+statblk.get_drives_info = lambda **k: rows
+statblk.main()
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal")
+@pytest.mark.parametrize("to, whole", [("pipe", True), ("terminal", False)])
+def test_a_table_is_cut_to_the_terminals_width_only_on_a_terminal(to, whole):
+    # `statblk | grep SERIAL` in a 40-column terminal: stdin is the terminal, and up to 1.72 its width cut the table in the
+    # pipe, so grep missed a disk that was there.
+    import fcntl
+    import pty
+    import struct
+    import termios
+    try:
+        master, slave = pty.openpty()
+    except OSError as e:
+        pytest.skip(f"no pseudo-terminal here: {e}")
+    try:
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 40, 0, 0))
+        env = {name: value for name, value in os.environ.items() if name != "COLUMNS"}
+        done = subprocess.run([sys.executable, "-c", _A_WIDE_TABLE, str(ROOT)], stdin=slave, env=env,
+                              stdout=subprocess.PIPE if to == "pipe" else slave, stderr=subprocess.PIPE, timeout=60)
+        out = done.stdout if to == "pipe" else os.read(master, 65536)
+    finally:
+        os.close(master)
+        os.close(slave)
+    assert done.returncode == 0 and b"sda" in out, done.stderr
+    assert (b"S" * 30 + b"END" in out) is whole

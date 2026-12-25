@@ -1745,7 +1745,8 @@ def main():
 			args.output += ''.join(',' + field for field in CHECK_FIELDS if field not in named)
 	multiCMD.set_sudo(args.sudo)
 	# A terminal is redrawn in place (one write, so no flicker); piped output and JSON keep every refresh.
-	redraw = print_period > 0 and sys.stdout.isatty() and not (args.json or args.json_objects)
+	terminal = sys.stdout is not None and sys.stdout.isatty()
+	redraw = print_period > 0 and terminal and not (args.json or args.json_objects)
 	# A note is said again under each redrawn table only where the redraw wipes it, with stderr on a terminal too (taken
 	# to be that one); anywhere else (a log, a pipe) it is said once per run.
 	renote = redraw and sys.stderr is not None and sys.stderr.isatty()
@@ -1802,7 +1803,8 @@ def main():
 					results = drop_empty_columns(results)
 				# JSON output is already escaped by json.dumps; the table is not.
 				safe_rows = [[printable(str(value)) for value in row] for row in results]
-				table = multiCMD.pretty_format_table(safe_rows,full=args.full)
+				# cut to the width only of a terminal it is written to: multiCMD would take stdin's for a pipe
+				table = multiCMD.pretty_format_table(safe_rows,full=args.full or not terminal)
 				if print_period > 0:
 					header = f"Every {print_period:g}s on {socket.gethostname()}: {time.strftime('%Y-%m-%d %H:%M:%S')}"
 					clear = '\033[H\033[J' if redraw else ''

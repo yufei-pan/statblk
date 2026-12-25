@@ -81,7 +81,7 @@ From the second watch refresh on, READ / WRITE are **live rates**: bytes transfe
 | `-J`, `--json_objects` | Print JSON as a list of objects: `SIZE`/`READ`/`WRITE` in bytes and `FSUSE%` as an integer (`null` when unavailable) |
 | `-b`, `--bytes` | Print sizes and throughput as raw byte counts |
 | `-H`, `--si` | Use powers of 1000 (SI) instead of 1024 for sizes |
-| `-R`, `--full` | Do not truncate long values to terminal width |
+| `-R`, `--full` | Do not truncate long values to the terminal's width (a table that goes to a pipe or a file never is), and show each `NAME` as its full path |
 | `-o`, `--output` | Columns to include (default: all with data) |
 | `-x`, `--exclude` | Columns to omit |
 | `--show_empty_columns` | Keep columns that are empty for every row in the table |
@@ -179,6 +179,7 @@ Uses `diskutil` and `mount`, found in `/usr/sbin` and `/sbin` too when `PATH` la
 - A disk of which smartctl says `UNKNOWN!` (behind a USB or SAT bridge that passes on neither its SMART status nor its attributes) reads `UNKNOWN`, and `--check` exits 3. 1.72 showed `UNKNOWN!` and exited 1.
 - A pattern that is no valid regular expression (`'sd['`) exits 3 with `--check` and 2 without, before any disk is read. 1.72 exited 1, which `--check` uses for a problem it found.
 - On Linux, a `/proc/self/mountinfo` that cannot be read (a chroot with no `/proc`) is said on stderr, and `--check` exits 3 where nothing else is wrong. 1.72 showed no mounts, said nothing and exited 0.
+- A table that goes to a pipe or a file is no longer cut to the width of the terminal the command was typed in: `statblk | grep SERIAL` finds every disk, and `statblk | less` shows long lines. 1.72 needed `-R` for that.
 - Library: `MountEntry.OPTIONS`, which nothing read, is gone; `MountEntry.ON_DISK` says whether the kernel has the filesystem on a disk, and `lost_disks()` names the devices whose disk is gone.
 
 ## Upgrading to 1.72 from 1.71
