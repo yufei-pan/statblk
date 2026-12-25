@@ -1083,3 +1083,23 @@ def test_linux_mounts_that_could_not_be_read_are_named_and_unknown(monkeypatch, 
     code, names, _out, err = _run(monkeypatch, capsys, ["-t", "2"] + argv, run)
     assert (code, names) == expected
     assert err == NO_MOUNTINFO.format(tmp_path / "gone")
+
+
+@pytest.mark.parametrize("fstype, options, expected", [
+    ("iso9660", "ro", (0, [], "", "")),  # an install server's image, on a loop device
+    ("squashfs", "ro", (0, [], "", "")),
+    ("ext4", "ro", (1, ["loop0"], "T\n", "")),  # one that can be written: mounted read-only or not, full is full
+], ids=["iso9660", "squashfs", "ext4"])
+def test_linux_an_image_that_nobody_can_write_has_no_use_to_judge(monkeypatch, capsys, tmp_path, fstype, options, expected):
+    # Such a filesystem is made full: 100% used is all it can be. Up to 1.72 a mounted ISO made every --check exit 1.
+    run = _linux(monkeypatch, tmp_path, "/dev/none")
+    with open(str(tmp_path / "mountinfo"), "a") as mountinfo:
+        mountinfo.write("120 99 7:0 / /srv/image %s,relatime - %s /dev/loop0 %s\n" % (options, fstype, options))
+    monkeypatch.setattr(statblk, "get_blocks", lambda: ["/dev/sda", "/dev/sda1", "/dev/sdb", "/dev/sdb1", "/dev/loop0"])
+
+    def usage(mountpoint, *a, **k):
+        return (700, 700, 0) if mountpoint == "/srv/image" else (1000, 350, 650)
+    argv = ["--show_squashfs", "-t", "2"]
+    assert _run(monkeypatch, capsys, ["--check"] + argv, run, usage=usage) == expected
+    _code, [table], _out, _err = _run_tables(monkeypatch, capsys, ["-o", "NAME,FSUSE%"] + argv, run, usage=usage)
+    assert ["loop0", "100%" if fstype == "ext4" else "N/A"] in table

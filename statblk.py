@@ -1089,6 +1089,10 @@ def keep_fstype(device_name, fstype, formated_only, show_squashfs):
 		return False
 	return show_squashfs or not is_squashfs_loop(device_name, fstype)
 
+# Images, written once by the tool that makes them: always 100% used, so they have no space to run out of (macOS calls
+# ISO 9660 cd9660).
+NEVER_WRITABLE_FSTYPES = {'iso9660', 'cd9660', 'squashfs', 'erofs', 'cramfs'}
+
 def df_use_percent(used_bytes, avail_bytes):
 	"""FSUSE% like GNU df Use%: used / (used + avail for non-root), rounded
 	up when not exact (coreutils-style); N/A when there is no space at all.
@@ -1478,7 +1482,8 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 				size_bytes, used_bytes, avail_bytes = usage
 				if idle or (size_bytes == 0 and not show_zero_size_devices):
 					continue
-				device_properties['FSUSE%'] = df_use_percent(used_bytes, avail_bytes)
+				device_properties['FSUSE%'] = ('N/A' if mount_entry.FSTYPE in NEVER_WRITABLE_FSTYPES
+					else df_use_percent(used_bytes, avail_bytes))
 				device_properties['SIZE'] = format_size(size_bytes, print_bytes, use_1024)
 				output_list.append([device_properties[output_field] for output_field in output_fields])
 		elif not idle:
