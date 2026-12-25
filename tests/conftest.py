@@ -24,6 +24,16 @@ def _smartctl_call_through_a_faked_run_command(monkeypatch):
     monkeypatch.setattr(statblk.multiCMD, "run_commands", run_commands)
 
 
+@pytest.fixture(autouse=True)
+def _the_hosts_device_numbers_are_not_the_tests(request, monkeypatch):
+    """A test's mountinfo has numbers like 8:1, which the machine that runs the tests may have too: /sys/dev/block is
+    empty for them, so a mount belongs to its source's name unless a test gives its own (test_mount_devices.py)."""
+    if request.node.get_closest_marker("live") or request.node.get_closest_marker("live_strict"):
+        return
+    import statblk
+    monkeypatch.setattr(statblk, "SYS_DEV_BLOCK", "/nonexistent/sys/dev/block", raising=False)
+
+
 @pytest.fixture
 def clock(monkeypatch):
     """statblk's clock, as a FakeClock the test moves (see fakes.py): time() 1000.0 at the start, monotonic() 400.0."""

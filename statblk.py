@@ -304,6 +304,7 @@ DISKUTIL_PATH = find_command("diskutil") or "diskutil"
 MOUNT_PATH = find_command("mount") or "mount"
 IS_DARWIN = (sys.platform == "darwin")
 MOUNTINFO_PATH = '/proc/self/mountinfo'
+SYS_DEV_BLOCK = '/sys/dev/block'  # a link to its device for each block device, named by its number (major:minor)
 _DEBUG_MODE = False
 LSBLK_PAIR_RE = re.compile(r'(\w+)="([^"]*)"')
 # Output columns that come (at least partly) from the lsblk call on Linux.
@@ -656,14 +657,20 @@ def read_size(sysfs_block_path):
 	except (TypeError, ValueError):
 		return None
 
-MountEntry = namedtuple("MountEntry", ["MOUNTPOINT", "FSTYPE", "OPTIONS"])
+# ON_DISK: whether the kernel says a disk holds the filesystem (Linux; False on macOS, which does not say).
+MountEntry = namedtuple("MountEntry", ["MOUNTPOINT", "FSTYPE", "ON_DISK"])
 
 def parse_mountinfo_line(line):
-	"""Parse one /proc/self/mountinfo line into (device, MountEntry).
+	"""Parse one /proc/self/mountinfo line into (device, MountEntry). The device is the one the kernel has under the line's
+	device number, and the source's name only where the number is no disk's: major 0 (btrfs has numbers of its own, as NFS
+	and tmpfs do), or a disk that has left the system (lost_disks). The name alone can be one no device has: a kernel that
+	mounts its root itself writes /dev/root.
 
 	>>> dev, ent = parse_mountinfo_line('998 997 0:34 /root / rw,relatime - btrfs /dev/sda3 rw')
-	>>> dev, ent.MOUNTPOINT, ent.FSTYPE, ent.OPTIONS[:2]
-	('/dev/sda3', '/', 'btrfs', ['rw', 'relatime'])
+	>>> dev, ent.MOUNTPOINT, ent.FSTYPE, ent.ON_DISK
+	('/dev/sda3', '/', 'btrfs', True)
+	>>> parse_mountinfo_line('40 30 0:40 / /mnt/nfs rw - nfs4 server:/export rw')[1].ON_DISK
+	False
 	>>> parse_mountinfo_line('too short') is None
 	True
 	"""
@@ -677,12 +684,22 @@ def parse_mountinfo_line(line):
 		return None
 	if dash_idx < 6 or dash_idx + 2 >= len(parts):
 		return None
-	mount_point = _decode_proc_path(parts[4])
-	mount_options_str = parts[5]
-	fstype = parts[dash_idx + 1]
-	device_name = _real_device(_decode_proc_path(parts[dash_idx + 2]))
-	options = [x.strip() for x in mount_options_str.split(',') if x.strip()]
-	return device_name, MountEntry(mount_point, fstype, options)
+	number, mount_point, fstype = parts[2], _decode_proc_path(parts[4]), parts[dash_idx + 1]
+	numbered = not number.startswith('0:')
+	by_number = os.path.join(SYS_DEV_BLOCK, number)
+	if numbered and os.path.exists(by_number):
+		device_name = '/dev/' + os.path.basename(os.path.realpath(by_number))
+	else:
+		device_name = _real_device(_decode_proc_path(parts[dash_idx + 2]))
+	return device_name, MountEntry(mount_point, fstype, numbered or fstype == 'btrfs')
+
+def lost_disks(mount_table, block_devices):
+	"""The devices of mount_table (parseMount) whose disk has left the system under its mounted filesystem (a dead NVMe
+	controller, a drive its HBA dropped, a pulled USB disk): the kernel says a disk holds it, and neither sysfs
+	(block_devices: get_blocks) nor /dev has that disk. Not one with a /dev node that sysfs does not list (GPFS's), nor
+	/dev/mapper's, which stay while they are mounted."""
+	return {device for device, entries in mount_table.items() if any(entry.ON_DISK for entry in entries)
+		and os.path.dirname(device) == '/dev' and device not in block_devices and not os.path.exists(device)}
 
 def _real_device(source):
 	"""A mount source under /dev with its symlinks resolved (/dev/mapper/vg-lv to /dev/dm-0); any other source as it
@@ -699,8 +716,8 @@ def parse_darwin_mount_line(line):
 	point is what lies between, so either may hold spaces, and the mount point " (".
 
 	>>> dev, ent = parse_darwin_mount_line('/dev/disk3s1 on / (apfs, local, journaled)')
-	>>> ent.MOUNTPOINT, ent.FSTYPE, ent.OPTIONS[1]
-	('/', 'apfs', 'local')
+	>>> ent.MOUNTPOINT, ent.FSTYPE
+	('/', 'apfs')
 	>>> parse_darwin_mount_line('//me@nas/My Share on /Volumes/My Share (smbfs, nodev, nosuid, mounted by me)')[0]
 	'//me@nas/My Share'
 	>>> parse_darwin_mount_line('/dev/disk4s1 on /Volumes/Backup (old) (msdos, local)')[1].MOUNTPOINT
@@ -714,10 +731,8 @@ def parse_darwin_mount_line(line):
 	if not match:
 		return None
 	device_name = _real_device(match.group(1))
-	mount_point = match.group(2)
-	options = [x.strip() for x in match.group(3).split(",") if x.strip()]
-	fstype = options[0] if options else ""
-	return device_name, MountEntry(mount_point, fstype, options)
+	# the filesystem type is the first of the options
+	return device_name, MountEntry(match.group(2), match.group(3).split(",")[0].strip(), False)
 
 def parseMount(timeout=0, unanswered=None):
 	"""Map device -> [MountEntry]. timeout: seconds macOS's `mount` may go without output (0: no limit).
@@ -1226,6 +1241,9 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 	against what was read, so it can still drop a row whose value was not. A mount whose statvfs failed stays
 	too, with SIZE blank and FSUSE% ERROR (one that hung: TIMEOUT).
 
+	A mounted filesystem whose disk has left the system (lost_disks) has its row too, with SMART UNKNOWN: its FSUSE% is
+	what the kernel remembers.
+
 	smartctl starts only on the disks of the rows that survive the filters known before the starts: -M, a -D pattern, -v
 	with no pattern and, for an unmounted device, -A's idle and (on Linux, without show_zero_size_devices) a size of 0
 	leave a row out first (hidden_before_smart). Any other filter (-F, a pattern without -D, also with -v, a mount's zero
@@ -1264,7 +1282,8 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 	# (a pattern matches it too; -F needs lsblk's answer, see hidden_before_smart). A row waits for every smartctl that
 	# starts (its --timeout, or with no limit at -t 0), so none is left running when the refresh ends but a stuck one.
 	mount_table = parseMount(timeout, unanswered=unanswered)
-	target_devices = set(block_devices)
+	lost = lost_disks(mount_table, block_devices)
+	target_devices = set(block_devices) | lost
 	if pseudo:
 		target_devices.update(mount_table.keys())
 	if filter_patterns and match_devname_only:
@@ -1398,9 +1417,10 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 				device_properties['SMART'] = smart_status[disk]
 			elif 'SMART' in output_fields_set and not SMARTCTL_PATH and has_smart(disk):
 				device_properties['SMART'] = 'NO SMARTCTL'
-		elif 'SMART' in output_fields_set and listed and has_sysfs_device(parent_name or device_name):
-			# a hardware disk that sysfs lists but this system has no /dev node for, nor for its disk (a container that
-			# sees the host's /sys): its SMART can't be read, and a blank would count as healthy
+		elif 'SMART' in output_fields_set and (device_name in lost or listed and has_sysfs_device(parent_name or device_name)):
+			# a mounted filesystem whose disk has left the system, or a hardware disk that sysfs lists but this system has
+			# no /dev node for, nor for its disk (a container that sees the host's /sys): its SMART can't be read, and a
+			# blank would count as healthy
 			device_properties['SMART'] = 'UNKNOWN'
 		# -A drops a device only on throughput read as none (one not read, as on macOS, is not idle), and keeps a mount
 		# of it that failed, below

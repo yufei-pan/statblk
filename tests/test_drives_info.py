@@ -18,7 +18,7 @@ PASSED = ["SMART overall-health self-assessment test result: PASSED"]
 
 
 def _mount_table(device="/dev/sda1", mp="/data"):
-    return defaultdict(list, {device: [statblk.MountEntry(mp, "ext4", ["rw"])]})
+    return defaultdict(list, {device: [statblk.MountEntry(mp, "ext4", True)]})
 
 
 def _patch_linux_basics(monkeypatch, devices=None, mounts=None):
@@ -76,7 +76,7 @@ def test_output_and_exclude_columns(monkeypatch):
 def test_filter_patterns(monkeypatch):
     _patch_linux_basics(monkeypatch, devices=["/dev/sda1", "/dev/nvme0n1"])
     mounts = _mount_table("/dev/sda1", "/")
-    mounts["/dev/nvme0n1"] = [statblk.MountEntry("/mnt", "xfs", ["rw"])]
+    mounts["/dev/nvme0n1"] = [statblk.MountEntry("/mnt", "xfs", True)]
     monkeypatch.setattr(statblk, "parseMount", lambda timeout=0, unanswered=None: mounts)
     fake = FakeCmdResult([], 0)
     monkeypatch.setattr(statblk.multiCMD, "run_command", lambda *a, **k: fake)
@@ -90,7 +90,7 @@ def test_filter_patterns(monkeypatch):
 def test_invert_match_row_filter(monkeypatch):
     _patch_linux_basics(monkeypatch, devices=["/dev/sda1", "/dev/nvme0n1"])
     mounts = _mount_table("/dev/sda1", "/")
-    mounts["/dev/nvme0n1"] = [statblk.MountEntry("/mnt", "xfs", ["rw"])]
+    mounts["/dev/nvme0n1"] = [statblk.MountEntry("/mnt", "xfs", True)]
     monkeypatch.setattr(statblk, "parseMount", lambda timeout=0, unanswered=None: mounts)
     fake = FakeCmdResult([], 0)
     monkeypatch.setattr(statblk.multiCMD, "run_command", lambda *a, **k: fake)
@@ -110,8 +110,8 @@ def test_invert_match_devname_only(monkeypatch):
     mounts = defaultdict(
         list,
         {
-            "/dev/sda1": [statblk.MountEntry("/mnt/nvme-backup", "ext4", ["rw"])],
-            "/dev/nvme0n1": [statblk.MountEntry("/", "xfs", ["rw"])],
+            "/dev/sda1": [statblk.MountEntry("/mnt/nvme-backup", "ext4", True)],
+            "/dev/nvme0n1": [statblk.MountEntry("/", "xfs", True)],
         },
     )
     _patch_linux_basics(
@@ -208,8 +208,8 @@ def test_best_only_picks_shortest_mount(monkeypatch):
         list,
         {
             "/dev/sda1": [
-                statblk.MountEntry("/data/long/path", "ext4", ["rw"]),
-                statblk.MountEntry("/data", "ext4", ["rw"]),
+                statblk.MountEntry("/data/long/path", "ext4", True),
+                statblk.MountEntry("/data", "ext4", True),
             ]
         },
     )
@@ -247,8 +247,8 @@ def test_match_devname_only(monkeypatch):
     mounts = defaultdict(
         list,
         {
-            "/dev/sda1": [statblk.MountEntry("/mnt/nvme-backup", "ext4", ["rw"])],
-            "/dev/nvme0n1": [statblk.MountEntry("/", "xfs", ["rw"])],
+            "/dev/sda1": [statblk.MountEntry("/mnt/nvme-backup", "ext4", True)],
+            "/dev/nvme0n1": [statblk.MountEntry("/", "xfs", True)],
         },
     )
     _patch_linux_basics(
@@ -297,8 +297,8 @@ def test_pseudo_adds_mount_table_keys(monkeypatch):
     mounts = defaultdict(
         list,
         {
-            "/dev/sda1": [statblk.MountEntry("/data", "ext4", ["rw"])],
-            "tmpfs": [statblk.MountEntry("/tmp", "tmpfs", ["rw"])],
+            "/dev/sda1": [statblk.MountEntry("/data", "ext4", True)],
+            "tmpfs": [statblk.MountEntry("/tmp", "tmpfs", False)],
         },
     )
     _patch_linux_basics(monkeypatch, devices=["/dev/sda1"], mounts=mounts)
@@ -812,7 +812,7 @@ def test_devname_filter_matches_the_name_shown_and_the_path(tmp_path, monkeypatc
 def test_devname_filter_on_a_pseudo_mount_matches_its_source(monkeypatch):
     # -P: a network or pseudo filesystem's device is its mount source, shown as it is; no part of it is a name of its
     # own (`-D '^export$'` does not match server:/export).
-    mounts = defaultdict(list, {"server:/export": [statblk.MountEntry("/mnt/nfs", "nfs", ["rw"])]})
+    mounts = defaultdict(list, {"server:/export": [statblk.MountEntry("/mnt/nfs", "nfs", False)]})
     _patch_linux_basics(monkeypatch, devices=["/dev/sda1"], mounts=mounts)
     monkeypatch.setattr(statblk, "is_block_device", lambda p: p.startswith("/dev/"))
     _patch_multicmd(monkeypatch, FakeCmdResult([], 0))
@@ -826,9 +826,9 @@ def _squashfs_mounts():
     return defaultdict(
         list,
         {
-            "/dev/loop0": [statblk.MountEntry("/snap/core22/2437", "squashfs", ["ro"])],
-            "/dev/loop1": [statblk.MountEntry("/mnt/image", "ext4", ["rw"])],
-            "/dev/sdb1": [statblk.MountEntry("/mnt/live", "squashfs", ["ro"])],
+            "/dev/loop0": [statblk.MountEntry("/snap/core22/2437", "squashfs", True)],
+            "/dev/loop1": [statblk.MountEntry("/mnt/image", "ext4", True)],
+            "/dev/sdb1": [statblk.MountEntry("/mnt/live", "squashfs", True)],
         },
     )
 
@@ -913,10 +913,10 @@ def test_active_only_keeps_the_pseudo_rows(monkeypatch):
     # -A filters the devices whose throughput it can read; a -P filesystem (tmpfs, nfs) has none, so it stays, as on
     # macOS. 1.63 dropped every -P row on Linux.
     mounts = defaultdict(list, {
-        "/dev/sda1": [statblk.MountEntry("/data", "ext4", ["rw"])],
-        "/dev/sdb1": [statblk.MountEntry("/idle", "ext4", ["rw"])],
-        "tmpfs": [statblk.MountEntry("/tmp", "tmpfs", ["rw"])],
-        "server:/export": [statblk.MountEntry("/mnt/nfs", "nfs4", ["rw"])],
+        "/dev/sda1": [statblk.MountEntry("/data", "ext4", True)],
+        "/dev/sdb1": [statblk.MountEntry("/idle", "ext4", True)],
+        "tmpfs": [statblk.MountEntry("/tmp", "tmpfs", False)],
+        "server:/export": [statblk.MountEntry("/mnt/nfs", "nfs4", False)],
     })
     _patch_linux_basics(monkeypatch, devices=["/dev/sda1", "/dev/sdb1"], mounts=mounts)
     monkeypatch.setattr(statblk, "is_block_device", lambda p: p.startswith("/dev/"))
