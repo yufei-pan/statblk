@@ -911,7 +911,9 @@ STAT_SECTOR_BYTES = 512
 
 def get_read_write_rate_throughput_iter(sysfs_block_path):
 	"""Yield (read_Bps, write_Bps) samples for a block device, (None, None) for one that could not be read: macOS,
-	which has no per-device throughput to read, a device gone from sysfs, an unreadable or short stat.
+	which has no per-device throughput to read, a device gone from sysfs, an unreadable or short stat, and a partition of an
+	NVMe disk under the kernel's own multipath: the kernel counts only the whole disk's I/O there, and its partitions' stat
+	stays all zeros, which is not idle.
 
 	The first sample read is a lifetime busy-time average: total bytes transferred
 	divided by time spent doing I/O since boot (from the stat time fields).
@@ -925,6 +927,7 @@ def get_read_write_rate_throughput_iter(sysfs_block_path):
 		while True:
 			yield None, None
 	rx_path = os.path.join(sysfs_block_path, "stat")
+	nvme_multipath = '/nvme-subsystem/' in os.path.realpath(sysfs_block_path)
 	previous = None  # (time, bytes read, bytes written) of the last sample read
 	while True:
 		try:
@@ -937,6 +940,9 @@ def get_read_write_rate_throughput_iter(sysfs_block_path):
 			read_time, write_time = fields[3] / 1000.0, fields[7] / 1000.0
 		except (OSError, ValueError, IndexError) as e:
 			debug_exc('throughput', e)
+			yield None, None
+			continue
+		if nvme_multipath and not any(fields):
 			yield None, None
 			continue
 		if previous is None:
