@@ -140,3 +140,12 @@ def test_mountinfo_utf8_mount_point_reaches_statvfs_in_the_c_locale(tmp_path):
     out = subprocess.run([sys.executable, "-c", code], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                          universal_newlines=True)
     assert (out.returncode, out.stdout.strip()) == (0, "True"), out.stderr
+
+
+def test_mountinfo_mount_point_with_a_carriage_return_is_kept(tmp_path, monkeypatch):
+    # The kernel does not escape it, and Python's text mode takes it for a line's end: up to 1.72 the mount was lost.
+    mountinfo = tmp_path / "mountinfo"
+    mountinfo.write_bytes(b"100 99 8:1 / /mnt/a\rb rw - ext4 /dev/sdz1 rw\n101 99 8:2 / /mnt/c rw - ext4 /dev/sdz2 rw\n")
+    monkeypatch.setattr(statblk, "IS_DARWIN", False)
+    monkeypatch.setattr(statblk, "MOUNTINFO_PATH", str(mountinfo))
+    assert [e.MOUNTPOINT for d in ("/dev/sdz1", "/dev/sdz2") for e in statblk.parseMount()[d]] == ["/mnt/a\rb", "/mnt/c"]

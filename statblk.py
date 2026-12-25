@@ -779,7 +779,8 @@ def parseMount(timeout=0, unanswered=None):
 	try:
 		# As os.fsdecode reads a path: a mount point with bytes that are not UTF-8 (or not ASCII, Python 3.6 in the C
 		# locale) reaches statvfs as the same bytes. 1.63 dropped them, and its statvfs failed (FSUSE% ERROR).
-		with open(MOUNTINFO_PATH, 'r', encoding=sys.getfilesystemencoding(), errors='surrogateescape') as f:
+		# newline: a carriage return in a mount point, which the kernel does not escape, ends no line.
+		with open(MOUNTINFO_PATH, 'r', encoding=sys.getfilesystemencoding(), errors='surrogateescape', newline='\n') as f:
 			for line in f:
 				add(parse_mountinfo_line(line))
 	except Exception as e:
