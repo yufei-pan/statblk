@@ -1265,9 +1265,10 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 					debug=False,cut=None,unanswered=None):
 	"""Rows of the table, header first. unanswered: a dict that gets, for each command that did not answer in full
 	('diskutil', 'mount', 'lsblk'; see CUT_WHAT), its return code. `mount` (macOS; on Linux None, where
-	/proc/self/mountinfo could not be read) is always recorded, `diskutil` when a column it fills is collected, `lsblk` only when FSTYPE, UUID, MODEL or SERIAL is collected, or -F. 124 the timeout
-	stopped it (or it was still running at the deadline), 127 not found, any other it failed. cut: a list that gets the
-	name of each command the timeout stopped (as in 1.62; unanswered has them too).
+	/proc/self/mountinfo could not be read) is always recorded, `diskutil` when a column it fills is collected, `lsblk`
+	only when FSTYPE, UUID, MODEL or SERIAL is collected, or -F. 124 the timeout stopped it (or it was still running at the
+	deadline), 127 not found, any other it failed. cut: a list that gets the name of each command the timeout stopped (as
+	in 1.62; unanswered has them too).
 
 	-F, -A and the size filters drop a row only on a value that was read: a SIZE diskutil or sysfs did not give is not
 	a zero size, a blank FSTYPE whose source did not answer in full is not "no filesystem", and throughput not read
@@ -1276,7 +1277,7 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 	too, with SIZE blank and FSUSE% ERROR (one that hung: TIMEOUT).
 
 	A mounted filesystem whose disk has left the system (lost_disks) has its row too, with SMART UNKNOWN: its FSUSE% is
-	what the kernel remembers.
+	what the kernel remembers. A volume on such a disk reads UNKNOWN too.
 
 	smartctl starts only on the disks of the rows that survive the filters known before the starts: -M, a -D pattern, -v
 	with no pattern and, for an unmounted device, -A's idle and (on Linux, without show_zero_size_devices) a size of 0
