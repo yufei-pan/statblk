@@ -1043,6 +1043,10 @@ def parse_smart_health(lines):
 	'DENIED'
 	>>> parse_smart_health(['SMART overall-health self-assessment test result: UNKNOWN!'])
 	'UNKNOWN'
+	>>> parse_smart_health(['Read NVMe SMART/Health Information failed: Permission denied'])
+	'DENIED'
+	>>> parse_smart_health(['Read NVMe SMART/Health Information failed: Invalid Field in Command (0x002)'])
+	''
 	>>> parse_smart_health(['/dev/sda: Unable to detect device type'])
 	''
 	>>> parse_smart_health(['Device is in STANDBY mode, exit(2)'])
@@ -1054,7 +1058,7 @@ def parse_smart_health(lines):
 		line = line.lower()
 		if SMART_STANDBY_RE.search(line):
 			return 'STANDBY'
-		if "health" in line:
+		if "overall-health" in line or "health status:" in line:  # (not "Read NVMe SMART/Health Information failed: ...")
 			# "UNKNOWN!": smartctl could read neither the status nor the attributes (a USB or SAT bridge), so nobody could tell
 			return line.rpartition(':')[2].strip().upper().replace('PASSED', 'OK').replace('UNKNOWN!', 'UNKNOWN')
 		if "denied" in line:
