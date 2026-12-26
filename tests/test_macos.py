@@ -41,6 +41,12 @@ def test_parse_darwin_mount_line_with_spaces(line, source, mountpoint, fstype):
     assert (dev, ent.MOUNTPOINT, ent.FSTYPE) == (source, mountpoint, fstype)
 
 
+def test_darwin_a_read_only_mount_says_so():
+    line = "/dev/disk6 on /Volumes/IMAGE (udf, local, nodev, nosuid, read-only, noowners)"
+    assert statblk.parse_darwin_mount_line(line)[1].READ_ONLY is True
+    assert statblk.parse_darwin_mount_line(line.replace("read-only, ", ""))[1].READ_ONLY is False
+
+
 def test_darwin_mounts_with_spaces_are_rows_and_their_use_is_read(monkeypatch):
     mount = MACOS26_MOUNT + ["//me@nas/My Share on /Volumes/My Share (smbfs, nodev, nosuid, mounted by me)",
                              "/dev/disk4s1 on /Volumes/Backup (old) (msdos, local, nodev, nosuid, noowners)"]
@@ -65,7 +71,7 @@ def test_get_macos_diskutil_info_reads_every_section(monkeypatch):
     assert sorted(info) == sorted(MACOS26_DEV)
     assert all(d["SIZE_BYTES"] for d in info.values())
     assert sum(d["FSTYPE"] == "apfs" for d in info.values()) == 13  # Type (Bundle), the word mount prints
-    assert info["/dev/disk0"] == {"SIZE_BYTES": 500277792768, "FSTYPE": "", "UUID": "", "LABEL": "",
+    assert info["/dev/disk0"] == {"SIZE_BYTES": 500277792768, "SPACE": None, "FSTYPE": "", "UUID": "", "LABEL": "",
                                   "MODEL": "APPLE SSD AP0512Z", "SERIAL": "", "DISCARD": "Yes"}
     assert info["/dev/disk3s5"]["LABEL"] == "Volume 8"
     assert info["/dev/disk3s5"]["UUID"] == "00000000-0000-4000-8000-000000000014"
@@ -190,7 +196,7 @@ def test_darwin_sealed_root_listed_without_pseudo(monkeypatch):
     # macOS 11+: `/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)`
     monkeypatch.setattr(statblk, "IS_DARWIN", True)
     _fake_dev_listing(monkeypatch, ["disk3", "disk3s1", "disk3s1s1"])
-    mounts = defaultdict(list, {"/dev/disk3s1s1": [statblk.MountEntry("/", "apfs", ["apfs", "sealed"])]})
+    mounts = defaultdict(list, {"/dev/disk3s1s1": [statblk.MountEntry("/", "apfs", None)]})
     monkeypatch.setattr(statblk, "parseMount", lambda timeout=0, unanswered=None: mounts)
     monkeypatch.setattr(statblk, "is_block_device", lambda p: True)
     monkeypatch.setattr(statblk, "get_statvfs_use_size", lambda mp, *a, **k: (1000, 350, 650))
@@ -410,3 +416,36 @@ def test_darwin_active_only_drops_nothing(monkeypatch):
     _darwin_machine(monkeypatch)
     rows = statblk.get_drives_info(output="NAME,READ", active_only=True, pseudo=True, timeout=2)
     assert _names(rows)[:len(ALL_NAMES)] == ALL_NAMES and "devfs" in _names(rows)
+
+
+# A real empty APFS volume of 20 TiB (a sparse image on the test Mac, macOS 26.6.2, its Python 3.9.6): diskutil's lines, and what
+# os.statvfs gave: 1,073,690,614 blocks of 4096 bytes, 2^32 fewer than there are.
+BIG = ["   Device Node:               /dev/disk5s1", "   Type (Bundle):             apfs",
+       "   Disk Size:                 22.0 TB (21990022799360 Bytes) (exactly 42949263280 512-Byte-Units)",
+       "   {} Total Space:     22.0 TB (21990022799360 Bytes) (exactly 42949263280 512-Byte-Units)",
+       "   {} Free Space:      {}"]
+BIG_STATVFS = (1073690614 * 4096, (1073690614 - 72995442) * 4096, 72995442 * 4096)
+EMPTY = "22.0 TB (21987870756864 Bytes) (exactly 42945060072 512-Byte-Units)"
+NEARLY_FULL = "1.1 TB (1099501139968 Bytes) (exactly 2147463164 512-Byte-Units)"
+
+
+@pytest.mark.parametrize("what, free, statvfs, row, code", [
+    ("Container", EMPTY, BIG_STATVFS, ["disk5s1", "21990022799360", "1%"], None),  # as it was
+    ("Container", NEARLY_FULL, (1073690614 * 4096, 805257719 * 4096, 268432895 * 4096),  # 75%: up to 1.72 it passed
+     ["disk5s1", "21990022799360", "95%"], 1),
+    ("Volume", EMPTY, BIG_STATVFS, ["disk5s1", "21990022799360", "1%"], None),  # diskutil's words where there is no container
+    ("Container", EMPTY, (10 ** 12, 10 ** 12, 0), ["disk5s1", "1000000000000", "100%"], 1),  # a volume at its quota of 1 TB
+], ids=["empty", "95% full", "HFS+", "quota"])
+def test_a_volume_over_2_to_the_32_blocks_has_diskutils_size_and_use(monkeypatch, what, free, statvfs, row, code):
+    diskutil = BIG[:-2] + [BIG[-2].format(what), BIG[-1].format(what, free)]
+    _darwin_machine(monkeypatch, dev=["/dev/disk5", "/dev/disk5s1"],
+                    mount=(["/dev/disk5s1 on /Volumes/big (apfs, local, nodev, nosuid, journaled, noowners)"], 0),
+                    diskutil=(diskutil, 0))
+    monkeypatch.setattr(statblk, "get_statvfs_use_size", lambda mp, *a, **k: statvfs)
+    tables = []
+    monkeypatch.setattr(statblk.multiCMD, "pretty_format_table", lambda rows, **k: tables.append(rows) or "T")
+    monkeypatch.setattr(statblk.multiCMD, "set_sudo", lambda x: None)
+    rows = statblk.get_drives_info(output="NAME,SIZE,FSUSE%", timeout=2, print_bytes=True)
+    assert row in rows
+    monkeypatch.setattr(statblk.sys, "argv", ["statblk", "--check", "-x", "SMART", "-o", "NAME"])
+    assert statblk.main() == code

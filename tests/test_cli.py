@@ -150,6 +150,9 @@ def test_single_run_returns_success(monkeypatch):
 
 
 class _ClosedPipe:
+    def isatty(self):
+        return False
+
     def write(self, _s):
         raise BrokenPipeError()
 
@@ -335,3 +338,80 @@ def test_diskutil_and_mount_are_found_under_crons_path():
                          cwd=str(ROOT), env=dict(os.environ, PATH="/usr/bin:/bin"),
                          stdout=subprocess.PIPE, universal_newlines=True, check=True).stdout.split()
     assert out == ["/usr/sbin/diskutil", "/sbin/mount"]
+
+
+@pytest.mark.parametrize("argv, status", [(["--check", "sd["], 3), (["--check", "-D", "sd["], 3), (["sd["], 2),
+                                          (["-w", "1", "sd["], 2)],
+                         ids=["check", "check -D", "table", "watch"])
+def test_a_pattern_that_is_no_regular_expression_ends_the_run_before_anything_is_read(monkeypatch, capsys, argv, status):
+    # 1 is a problem found by --check; up to 1.72 a mistyped pattern exited 1, and without -D only once every disk was read.
+    monkeypatch.setattr(statblk, "get_drives_info", lambda **k: pytest.fail("nothing is read"))
+    monkeypatch.setattr(statblk.sys, "argv", ["statblk"] + argv)
+    with pytest.raises(SystemExit) as ended:
+        statblk.main()
+    out, err = capsys.readouterr()
+    assert (ended.value.code, out) == (status, "")
+    assert err.startswith("Invalid filter pattern: ")
+
+
+_A_WIDE_TABLE = """
+import sys
+sys.path.insert(0, sys.argv.pop(1))
+import statblk
+rows = [["NAME", "MODEL", "SERIAL"], ["sda", "M" * 60, "S" * 30 + "END"]]
+statblk.get_drives_info = lambda **k: rows
+statblk.main()
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal")
+@pytest.mark.parametrize("to, argv, columns, whole", [
+    ("pipe", [], {}, True), ("terminal", [], {}, False), ("terminal", ["-R"], {}, True),
+    ("pipe", [], {"COLUMNS": "40"}, False),  # `watch statblk`: watch reads a pipe, and says how wide its screen is
+], ids=["pipe", "terminal", "terminal -R", "watch"])
+def test_a_table_is_cut_to_the_terminals_width_only_on_a_terminal(to, argv, columns, whole):
+    # `statblk | grep SERIAL` in a 40-column terminal: stdin is the terminal, and up to 1.72 its width cut the table in the
+    # pipe, so grep missed a disk that was there.
+    import fcntl
+    import pty
+    import select
+    import struct
+    import termios
+    try:
+        master, slave = pty.openpty()
+    except OSError as e:
+        pytest.skip(f"no pseudo-terminal here: {e}")
+    try:
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 40, 0, 0))
+        env = {name: value for name, value in os.environ.items() if name != "COLUMNS"}
+        env.update(columns)
+        done = subprocess.run([sys.executable, "-c", _A_WIDE_TABLE, str(ROOT)] + argv, stdin=slave, env=env,
+                              stdout=subprocess.PIPE if to == "pipe" else slave, stderr=subprocess.PIPE, timeout=60)
+        out = done.stdout or b""
+        # what the child wrote is there once it has ended (a loaded host may need a moment), and nothing ends the reading:
+        # this process has the terminal open too
+        while to == "terminal" and select.select([master], [], [], 1 if out else 10)[0]:
+            out += os.read(master, 65536)
+    finally:
+        os.close(master)
+        os.close(slave)
+    assert done.returncode == 0 and b"sda" in out, done.stderr
+    assert (b"S" * 30 + b"END" in out) is whole
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_a_parent_that_ignores_sigchld_hides_no_failed_command(tmp_path):
+    # It is ignored through exec too, and the kernel then drops a command's exit status: without main()'s first line each
+    # of these counts as one that answered, and --check calls what it could not read healthy.
+    commands = ["mount", "diskutil"] if sys.platform == "darwin" else ["lsblk"]
+    for name in commands:
+        (tmp_path / name).write_text("#!/bin/sh\nexit 1\n")
+        (tmp_path / name).chmod(0o755)
+    env = dict(os.environ, PATH=str(tmp_path) + os.pathsep + os.environ.get("PATH", ""))
+    ignore = "import os, signal, sys; signal.signal(signal.SIGCHLD, signal.SIG_IGN); os.execv(sys.argv[1], sys.argv[1:])"
+    done = subprocess.run([sys.executable, "-c", ignore, sys.executable, str(ROOT / "statblk.py"),
+                           "--check", "-x", "SMART", "-t", "30", "."],  # a pattern: any command's answer counts
+                          env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=120)
+    for name in commands:
+        assert statblk.cut_note(name, 30, 1) in done.stderr, done.stderr
+    assert done.returncode in (1, 3)  # 1 where this machine has a filesystem over 90%

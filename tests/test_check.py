@@ -278,7 +278,7 @@ NO_VALUE = "no row holds a value in FSUSE% or SMART"
     ([HEADER, ["sda", "", "STANDBY"]], []),  # smartctl's answer for a spun-down disk is a value
     ([HEADER, ["sda", "", "UNKNOWN"]], []),  # a value check_rows counts unknown: judged, and not "nothing"
     ([HEADER, ["sda1", "ERROR", ""]], []),
-    ([HEADER, ["sda1", "N/A", ""]], []),  # statvfs answered: no space at all
+    ([HEADER, ["loop0", "N/A", ""]], [NO_VALUE]),  # an ISO, a covered mount, no space at all: no use to judge
     ([["NAME", "FSUSE%"], ["sda", ""]], ["no row holds a value in FSUSE%"]),  # -x SMART
     ([["NAME", "SMART"], ["loop0", ""]], ["no row holds a value in SMART"]),  # -x FSUSE%
     ([["NAME", "SMART", "MOUNTPOINT", "FSUSE%"], ["loop0", "", "/mnt", ""]], [NO_VALUE]),  # any column order

@@ -10,9 +10,11 @@ Run embedded doctests::
     python -m doctest statblk.py -v
 """
 import argparse
+import functools
 import os
 import re
 import shutil
+import signal
 import socket
 import stat
 import sys
@@ -23,272 +25,289 @@ from collections import defaultdict, namedtuple
 
 try:
 	import multiCMD  # type: ignore
-	if tuple(int(x) for x in multiCMD.version.split('.')) < (1, 83):
+	if tuple(int(x) for x in multiCMD.version.split('.')) < (1, 85):
 		raise ImportError('multiCMD too old')
 except Exception:
 	import sys,types,base64,zlib   # noqa: E401
 	multiCMD = types.ModuleType("multiCMD")
 	sys.modules["multiCMD"] = multiCMD
 	_SRC_B85=r'''
-GhUEUl$D)T[NPA"I"hC6<8B)*-:F'?XY+9HYL?NaC=6gC/@d[-NM]6C6CT0%"DM):<.D7IoK5G<Si<&RR$[#_Ou[;/!(]++X1E4%+qTS'`/,-T:7UE)T
-01bllNcUli^(;'f3Va$/shLB>/f$,\_a^"c/gu.:ZM!A@PqJYGs'sE+,WcT=jH4+A5b#qV>K$gT24Ho]j<8M!rgs8lcjH10B9,'jt^8Go(@76>fY#C?K
-Z<rA#ZuNSED!PmrhXRj0H0sN8\D*L(BbrZ+,V5mJ1M1SE+6!Qe,fmrP9#6i[U!JlgZ5b+&Cb%B'\PYHaSG\S$mEf2-[5Wj]6PNpA!1kC%gTI5@o=hHub
-OEXg`SVR'iX)m^mjP6J&PQ0j?gM5E#E28)qRQ5-<u-%9Cl1riA'?qdOUa#4l</r=D@gleZ6%SLBjPS*O'\%ck)\S\nhOR/-Yh1<I[V\a9$BW-'cn0ZdC
-cp+cM2ZVV+];sWFP\S3_?mUWkq!?f8;a_CJ)o@M[%PAd%'^H[0iHLg'@&:#;.JArqgL,9N,h>d])\"!;?]`tFM39B&TO69_BMNZN"/6`1,2!B.5pK>kc
-1'L78b#@WJM][F23Qn!X5!)MlUYaCbL]+!cro]Yo]j30s3Wr=&o]ETIrQd,lT$pNMJ,K5VZjFnT)ZMEnY%n\)9KjDl.F(75mR=8ERobZCr,@%L^%u6Mc
-2eb`X(%ZU_4*C$E;1O3]GZ\i&c@>KB9/[uKZ7?uQnmB;Vo;*0.6I)Y/gj)Mc1;BPA1<qQPG`n(D^J''L,fa%GS1aLG.uU8+dV8aWA/u*]mbEXqW.1ij/
-:Ro(XHDMYP'@AqV`f?i1DEKY+34TqBC:^q!@mBOh1GhZC&H*PhYF85/09Ec7hofm<Dt"XmG+*Hhl[njGtb6p0rE7VeNA=QGj)ZmIu\#gT),dN_a*S?bL
-^_Z3JHA"KO_Fs7lEYZemurPm5p&YFhAV4SeLr,sa+9WG$JQa5\Q3JZ]Dt+jP2??'fK&Z?:NA"qZI(l,e-&:L5(I0g>R+gXA@h]"_C\ft`KU*1(/#X&+^
-,U-p'7r"EDtRn=0-V[KnD:VV;n]ie2/h(mlh/rFA!F8]]*VU5F<H1tojRDL]ha2=YaHoOn^45s=d)>>9\H@cOc4Q.q2d\O*soS'8j11->mGfa+7e+>a^
-$?Q^1*U'Kpg$.G:o<[YEeEueJGL*="o^b##n'+>N<kL'SokIaGFc-<%IIlgEP98e!I1as_8]S`p7W0(2dc\eB:;[nZqkHs8i/e1q<!.X-Cu2#;@^6;ci
-'>2<ol;cLY9:][e)8\ae1FaCJCJk+"oq.]r-!X4^)ep[nrR;:+%6bN6-.+Xq/r6IE6C4Lj^ni&^\`Hhe34;D[e!2oD'i(0/e;')H!C,ePlka?-9keNH*
-[c?SO<R]5j%K-BQKWgg)n2"_7"RTU28lbAY/K(q;bg@MZGZVM#->2kP??N-WOGc<=#XJ^=fY*D8A?M;>:F3g!t,3s0fE'J(91$dM/;BU#uEKM/Z((["d
-HhF=s60_1M^g3_;Mg'CK;ocV3(6=$)3.m<90%,0UBlNIXX'A_Q&"#1T6m\if2Xo@5l)3WXk;_2]FV%^<C,?eYoO:LI!B!Z1-m!JuEK9b-ZJF<H?I'E^4
-EJQr2KbKJ"PPm:/3\.L!;:@C$1[\<Ae)t<_USTZ@4iY2SQQ#5\M&95>2%Qnq^S@*=/O8gDWE+\cK5l3/*mJ1eom;fh+16CJ^n^CqVSAB5omHd`"_7%QZ
-HX+#NA=]m.T*2=i\:D<?H`cl..+[WikF<+&3(lu2@V%Fp%WO/IUUI8D'NZN?*^<3k0^gb)PadE#Ppko#M"Zs3/9q10<`YI(!cW07ahp6DoihF?CZM.RS
-Xo^."&e[en[$^:`fc@gZ]jRWqtf=F/Wr3O@AKZKBi3(8?+<EuJ8diSe?4rt_Sqh(Yd@$]K*mSG@a'nf]B7n@Z'ERlGBnpJ*jZAUQpg!akiMbf1V)#%QY
-4A\]m>/*<4>YV,(AY*aW+-RI0Ofr@tc0NK5IpHA6B2njpX6"X".TGU'0Abns7GeJ.d-9j8,HHF!BPXEk=nu,P)8KC0l0^?M<K<4/D>\V.I`O3gj@Z<Kf
-3%r?d/_<m[4t4=^DX`F&59>A:P">^PpmBRYj**r>^6<_#"Zf2ad3^+G9hA\91ZH8TOU1rS@o5SY+bJSLES(\rI47Kts`"+b%q].f9)0X-Y(D`.V\1Q:E
-/^IU*gbU15#'PT4^*h$C@8Y-qB*$><93k[Im$jaNVh8V$ZWc'@-qIC&mA_((7"k#:-NbD8hNd[_lJ-Iq:,G<<fqPJZGdST>BejJ1PI=[O[)lsE,3,Ph/
-+P,V?iYfnC:mTKu&n%RZV?t0Zn.h?CR'TC2nN5OTn1\q0X(KFQN)KK^?ZFQ38'H6s^7;i1c,-8'WCQ^m1?)s%P)r&+bo<t&bsP0jR4HErN,-.9+M=)si
-b^`:fl(.p\dk:q(3k%2Nhp4QG\%>Qh%J$UmRf=[#58?0],f@*LR%.Xjud(biXN[Cn"N9,ZiTfPPO*<7Ut*>S^81@pgk>;:%62s%k94i"#R3`^rl.`*"#
-uq8ANH>%8<:peC^_9*ZlS"&C:S17BC-WfFW2V3YdX!DZ[j3\hlo+dd\5N>G0k+;f+TP9l-=Uc*OTgk^MK7+4Hfq<rO8ip@">U9FX^RM2,Z>b3:JZ=e4p
-o-m@]+#g,,<.<cFk+LA6?(at:ha(j-:$JOp0Zs(PUe-qak^LM%r\17lg##dECPb=r;@g&Mu;Fci#0^a\k*r/2ZT(\&2gE*A)6"b52@3W;e*f6GYrVeqh
-HjUI[@'e5-@WYd7DV4*c$M5?)3.ZceaHBPipP\L,`D6Dq:l:g/dH,7X%qTB2t:5XO3-fPn?q;k"Z5,H#a+?`<XQP63"WVl&NTRV6H:>q,QnA1.b5-PT?
-/="&Ro6EMPE@<HObU)p$'ni!fJfP*816G0s"=Nu.V#^Q(O1&_rD%+f/2pAh3_nrRM-mh#=AQiYq)ms@HQ@OhI#G9g!KmA!P>p/L%HQqF+i8@OMYQ8A>;
-R?2o_V9$D@Z@Iiq[AoL)`3$0N[HNUCP*t%oOWnrP1%u\$+!-1Yq=W5b]fmJe.8((_%eTsjnXB-Ua2$O(emB-Tg0o63:MX<q/m6YM$W$t^PUE<#>3Y4qf
-/kQ1+:di8Dk1O94Wcj)A5'U;'C"BfY(J*1bKT`,`FdI$S$CN$'^GsfSkQ(!"M5o[+hLRMmVHp$%3;qrE)9*<ngFXKbZaEH\mg0%Wo@o5sWFl,h`80h-`
-bpaWa!9rq./rGaBipfk!?;C+$mN.J,]6Wil,1;<<`q8Lc1n/:N$M%@bV!cT,6k;HG-G\pCTK/ftl4Mn/8[g=WQ6D@N*:8rf%EUeOX^\jj7kC[.5$5Oii
-c_^$pA(mt7M`BQ]3TY?X+QWXTp@Z$m:W!Jt/knk<k;]tX'ba0&C+ELu`M6l-Chuk6,TVIaf/0a=Af86itbX]l5V1"5VUDTD2RNqe7kIqBlqJ*YM[1b[K
-Mu:8GgV`=+a1r'==P_)[iD_h1BqeU=A\\44.im]N&mN.;3Po_r4>VApKnPN9r%dUFq[]0NKdDaQ6%U1`qJ54ad-*+EO%5`SMao(Tm$m*1(#bUi])g0"I
-Cb7CBVmLrV*alOgla)be<XkJYUnb:VGSPKZm2<5ORGq3o6du$NU3<Ait#R:5LDekpS@<ceOu\LTB]qu;rbU8@51O]abC;<JgLM\4J"%_eI*p+L2.Tn-E
-%_f"do&jO:L]U'hU))<K<pNc,mGY!(_/qQRqK,MkOs6^q)hXr&.fecFd0)R#T^T1UQYc*SWehh3ca_cW`548R&+IK4G4-o;4EP>g#Cnap=K0K81HF(@k
-Ese$W[mibk7[]Y0\F+s4!DCd,f'_7)[p-a;]iC]mtC+[`)O/d8/>eTD`)]jMDe+!momC&)@KSP5?b#;56$Hqup=Ga4>_rm6VF=$C_+%_^.Hk?Q5,8c9l
-lkn)%Jq^XYebC7<K2?ahf0>0Zoge9?la]k=ZO.@BZZQm8M-A>TYS:T$FC/<Ni[C@2t(ehpWX:8U7c(4%E2@r&%W2.@.U8LGjRZFZHYgt)$B]c,Bq/ecK
-5<b_&0(1scP:8kMR:2C$bmQHLh(X*e3CrY8AgAL=`IaF\q(B@OCc>B;i3-h<Ws^q(7Lkr5("Nt]Im-LMrF";:pB7u>-=AD&&dc)$\t#H5q$E(N?79/dM
-P@"/U4/=sV!6AGIM&I=2/HL?Bmr`""[5<<Q%]f2Es6QV+,mEaTKD"<:huat=n>H__u]-2P^ksu$UC:T*^k<cU3W-bQ`=ZhD0bA"=%sJt`(J54p4W7)QR
-?IO7+qcJB:,_.R^%Yt))M?7TkFg(KNq&(^!Q]<Hm@WE#"%4ag*.^a/l+'WL;V]\9lMu#RKdpV$ek@"X^,n8Zt0PA_=hK?ZPq[s-+?_Q9<i<>#RBO=\mE
-8$J]5C>@DYoJ/e4]7$oqrT$E=8\%LaX@(A!(:LO!""O<LM$U0+9@Rh]^E>qoYLAU+*:9n]IWV[J$lC7W\.%l(1obahY>GX-pKD*o($q#INdG9Ptd'rk>
-sfUHD]@DN>i;\Ymb;mSU`C"f<clLis#^6[t.<4ea7JiE"g_]A2Ba#dCC#<m:ggP>e(n:uNHYA$2+!q5*!E7=^gN3A1(Q!+tcC1RgWO?j\g:"7N';92`-
-c:4q9AH"&3bOL9R;X3lM:R\LJmXp),E3K"plN!$_q/UeP>'ZeH+-JiT([.`bH#D8mOH.E\.,NoO*Xo:#%bB=,O$@Q(0qt&[4Lb5uA_`8&8kIYaF;kc0Z
-'\E6Q4]sa7qdj.rZEYU-`tIMs*/SH*Xh:E*%K;NHre]8>Oi/F=@FYA@[.n8#i)^7Du?ST!24?c%Z+1`=WtmT]#/I;bI@<,A[)m8W$fd-Jd&B^EgR7^g<
-H-7%bP*f+pb,B^@Y,uqWT&n4TGB?BCs_,=^W:P\b<D!.Zte5!arY+SjG6jSp^D:n,-goZXEOf0&GnIQ=4=2(lXjF@l1q_XuUiOr:oOHX6b=]I<&qD>1V
-"-?G:[Xm.f,3+RVZ_21>B$oh54[Jl:NPA8%Y:+5s&B6X"H:SBh:#F4W^O8B37q([>HI@,34?:uMJc=IA4TLrA_+N:<7XR0*Lu8-X>-F]+>/2o^`2YF^A
-K+IZV2UBYI\=p%ilhB?RlMjQ2Vo69\-ica?@_P$*]Aj'&+hn$^#.U>b3'Wug_KNtZPO.nCnM<Slf(t,HmI.tIuFj,aoGe"`BaIL-Mo[$0$e(K*TW#QM0
-=^YFu<S+3K,,PF[692#i+=n:tquVQdM;&$q0tCRD_sXr2Xuu'Wgd<qt]>\6JJ+1YP6/us1]pKdhaC3CtXrG?ND?p#_'f96&_SIPcG.Zm%h;c*iRL?e?&
-dF)tCZW+>bia%AVnGZ.-Hl4J21o@Zq]G-XIdGt\a3MrDh$MkC3mYrE8uH)=T\BcIB%er:"$8W'aetRC;?=G+U^%+/S5&[f7S9/JJTLd(oI>=cD&,L&rp
-&/E5tZVQ#K)gVj?uMbV8&/u?k!&G!2L%Y<"@!2&7QiR6J_l#Ekkh,Kt0cQ*P8k(:*?`("u0q0bP/5@/TOq$XY\S+*O_[e"po<LQd";s;\;ao$^*7GI=j
-D(EuQQY"?E9]qB"pSE]AE+c`lp1D8,o4P),'3n,03//P!:[8cM1ZG<su7^#.\M-/u%?(V<+I_b%CumF"gb%Xj+NU&f])(&&@b(ZY4Km2r23L>TN9%dAr
-52\t?q:%A/$`Hk'f<55\OIiIe(0e#&@0S5:jR^8_?TK1>bbBYrqVYPKfH5Sn'RO"7KZa6B*I.8sP1-H-o@TkuoN'piik`C]O0Ct9T7j9@V1>BcRV&JE.
-b\=qgZ4-U=[ImYSK;>0]=^-adB+nD97\bQ:%IMs5nfPTH-30q725VWQK?;HWh?a+U%6:*aPb_e*;*Z3mn9MhH1m/&gnjnICiD&\_[;YKR<B%ppRe=`'e
-0s:lef+!R9l]5b7O:hS0[XAZk0n-G=`P#AI9V8h'M9@T!T/+/I$^<0F?*hO1+u7BRLW8!r=nK-.H_[R-X^tBdSg_'&LR(j^Sq[]$;MpqiH)RJ[Xko3O:
-i8\777kiokKXqQdFQ;1iR$SpCK.U:`^i0;lXFPAYtEKU1utRI8L!&R@="j!s\MFh(jmL)QbZl<G]7E,d?%4TJ70-qbc#gdQLqEIa>]F@HoV0*.![*'K"
-!E$ciT!`;UB?k`=/&IUPYdH;n`&$UWC:@F9h_\VRa$>oC.R9[FdaWlk>/eVo.77]L^Z\UpdGYS\QrY5@H*>Q'(5kU=""Ke<h%a#c?oW?9;T:r"Hf%.0P
-^p)qYOnT4*#L5f@&e6q:DV%^W<C:_!"Fs+M?6S3YB.[u]pH>dNmD</CdSK6U5DoF*[;=U&u;1(]a/,CQPOhNQNLl]b(;Bg(,pkuXQ^BQL)3ao5M`EXOR
-MdkbL[>XIu&,DO[(X-g0gptWg'WW4)>Z@r%*E.`;.&o$[S=cGt?"1lWVLrpqPU)=,b[j+#+$i_D0f1IT@ZD8qSX%o62G/!4bV]oPm"TeP<bO+m)4h\#T
-BAm)99P'CbjtL+c/r3qJ9b++^Eku%48FW;WLUMHF*MND@:n>.aqZ1\"U6H.'HRL>=8fbV=\smAbdLAF\73Il7iVC7;UGP0rd7qoVmN>Ecn#=_*#(J)+M
-q<'WhKFHK8Soj5/`^2(=4tf6em%\lTM&aLWDnFrJ\s/&;g-l]3YSpi8XS\Bn(YtPiiJ]GIa6YPLkoq`jT83:pi`U&RIf"_?5kg4/YQ$,Oqg0YKV]h]H`
-VOY1ADRVPHX!,4M9gSZc2Fe*a_ik^*f(T&ja7;1%+is+J8KKh$h'n+6i;Z`(H'9Z8gAN']#H.H6p1/fL76=_s`M7<55UqiuZ-iCoW6G\,TM^UK_->LGW
-gXig1i@g*5F)YWg=7=;3ZG98MBG^^*Y;jm(@IT_.^[b9J>E>6"Z,/mC_bubd(^Nu0IW[7ke(T4+@IZ_C+3uu8N8MVYdgBIO@osGcRSU@JTOkpTDmqm]!
-:P.H35*VsB>S.1Z3s8]kZdPmrbGU)r=7&jR:F6c;ih0C!5sLEJ7Rggh=m%YcT^HT`3'2S`R94/j"`QO[22%oQ-Ylce-[%7'U9]\l%c&#TWXqa[H!&O7q
-nf#$>Qe#\m#SSUh_'%4PWNs7_qoju3\rZ+prdBdmAmBH#\VkOG#*6hNh#'!:K\'(PjW:-L_kq/*r21d</uf+$B^t:gC)sVBX$?pb:U(W)Q>C3kT81b;Z
-(R35s:Oc0N%TUBp((KX=BR4if+F8!$Fi/K*VbGUY@/'SYabq8#^*C:?>CHFu@6E8uo)J1tC+-C.j0L)QgArp/7j^/Gb16:%nj`FVJHJC/K\$Z/%9J@s-
-oDZ\d#\-_I,oaD+tD8[H<Z,a:o;&sG`T<g,Bu#kis.+=0!K%DFmAArT3&ai3?06VJS]q8bdUNq*hSBoUmH59H#&n7_0C<Bo;.q<8l1$5bVP@JFDu*(^3
-ACf-D-\Amg1=\4=NY?&-LZhK]a1h&#f&hu0U*oOJ4^+E13.&"&/3_*40:aYZS2?j4,"^t0oB=%[Q0irXCXh&n_j0c=6XT,d1U<9P*B/Cs$H*f1-f<E8j
-DI<-MECtH1ad^6MC72H`U:VUW-(@m3E(]8j$**q\AOFpGIo&5X*aVpcR;+h@LiA'TJtRkY[A-9Ne*hZTFQ^'&l8UB)S$<C@j>9U(d^r0)5%9ogJ`P]=%
-'.jaX"(Aa6h=@2<AH=N%J(+2Fo2_/`=01Ii!86@`?[AfL-u'C[HE&&-D5u!V-E["[m>-E_Nq/"@6Zd=O5cX5DTJLnQ?HpZaPLCmF1S,RWAp=);Rc0,l@
-N-"Ed8QO4@(X,<KU'b#K=I+3iPQcCJ'*(F$Y@)B@_TKE.B1u:m=$cLu;F$e\KW*Lt4]%iP&-QUtJSg$G*=:(5Ma/Ph*XrTDBf"7TYi=d.L0I`9<tj@<N
-J>#Ke^0_l9!C/dI.41/XEkF^@rD/0b>*E2@CrhQ5G"%g?.+Jo$C>1nK_!M$^B9C89_`(qe5rCMh9"+#Hp>So4XAjMQe=llhEa864bbb-i2rDBt,0&[hH
-DpH(IH.?`NsAA+Pj*]/+fOb3@a"Zq-CG"qRqfD8(%9;nh^W[l?(8fAJ?8jbN.OK'>?:'sr[W]$mei@df.-F@%2Mpl8:J_`B7>*^h?Z\SKT[OX2I;LQJT
-6QTcq-NM0VI!%G=`MoT-6A4JC!E$;N0B1Xc_t>AO,AJ,p*NWN@+h0[kG/66-Iqc]XcTH<dJVFot/Bt20%-9bSBSP)8b"1*r7rF';Epor&n$#TVEu1h7r
-8\T#jA?=(%%M+R^ciL;bn,.O:pmJ`CaXK7O@6FkgMD+_?fi0g#Deb`eZqkqCg1kt\l4,bf&]sLG`=.Xl;N&@hb[>gei\OF'!5)D9gd&f`(s_%d0LQ@jD
-nBso$UjjQJ6IsRBp5$QbZSpNAmApl1[>q69]gSo)]'BUSCY<Kn^YAr"=iCX!0D#X"8Y?;]Cgo@kNEPpCoh[(8)+hL[ck^qJ*T0ddRR`D7oL`=6nsi4!C
-XMXqOXITDl1u)d:q$a/<S'+'uU+HCFQ><l5Et&+]6ja?OG"AT&VqF^Q!>(qp(;aAEjN$KAc4\>T=Cq#(P@C:.)>4$+Hl4f[QbCcA]<hZ^)S?`":p!3YT
-?ofu'4f8kRi7-Xep@,P*$OcibT]p,2k>2G>Uh]89^4_'G)<HIecUSLeoOYTr<@9V0DXa=_&OH%5sN/HQ>Y;^D=>GED0!;Y)QZS>(),,_Tb1,*ik\QujB
-H%O.&><i&VM_@9kd^AB0]IN/s,-Pb)^.@Uu[YcqbK[bnXc9l]%j\uac:0@sq-Jcq;k8JAN6=;Qj9YjbF^2buJ593@i8'W$P1sGf\Egh$4F?th>Mk%i*j
-lS=*a5i-YaeeOE_TH:m=NsoY(cf(F<5@^7U&g\:Y32:.nt2['!hX00nl-D]Js9ZUaGHYb]did.:B[d\>en+Q=2'`7XpjtUVk`Jc36=&f[*hX##"oW('U
-4<"hAFQt3\O[CS!3Ig]Sr]D[G.NU)r%.%;[5#GUO%jtlLBU()r@4j1o#sLJk]d`8`92-r5d\rjR:4;QpHaZ+[[5tR,Omk)YTYYlK>R&7V5RK+Ke4T5O>
-*!Y4kc-4k'un)q6gQ8f,s3]ujUNcJg7G1jhd4c:enJ@LD$^cW:r;T]/$_Y)!*@oT<W_RkLAd$51i\eRh<GXP=\rdQ>_(>c$%lej"4(VH&amU9'.NB[P:
-qrI43krJ#D&NogKae.M(ZJ!Z-b89.)Gkd3oM!-e6T,4":.-JL*5*qg4)9BK1#lUQ-4/hSb8Yb@=9_`bT"EKZ?BHH&7(9b,eF7=9!UIaCB"\,6VQC#,P6
-rR^r4qtH.4h(O6Oebol%lM!NXIh#8Qb+78;+$Jn=q:hYt^)1+"M8,gmF!lq\CnKu5+m.=sOnOqGQo!/:&,ee;quK7tNf9&8Mo=aRV9VS[\YPaSkBZ>?5
--U(Ml<(X3:\iuXq*!nJOTsJ)&,f8OH'TE=dd%A#Ym8&X91)RX#oD+pBj1HBe6pqU"[K]pZ:MU@(cXmF1M6>sF<iaQpGOJY>3E0k?n1.)lL/QW@i#X,;1
-,(`(K#R_cf\0-p%^B!fX2-YTJlm$2!%]803"^\S6NT+"!Z6X$eLLE$)_%X;U37U)@0&lNdjF/FiO_,n&9["5+]76'C\9DNT4DVDPDgtheB<WE"k+g@W>
-Pj!BfQ"@N*2Vn^[GWSFe&52<e+5$g*i-lt<2EEqer<Nfr^;lB#Zu0%sD]<a3s'\s7q"h0*eC=Q30u%Mdf;2i%['VT!9heZN9@1FP1^A(i?q[B^UPca"A
-EAl"I`T=d41H1p7JWUbg/IXCYP30ooopql2&VulbTopCg17U+NOc6C/sRP/7K`2X('N"`T!nbd"+%udX>21TkY?N)fh(nZ,%Y6/<`EX?RD\jU<6'[(;F
-;mb(q>eN$Eo!>r0nb+Grl*tj^T<@hP\TL>rYJPQN?@4?rQ#m0]T/-$[4]U=1(q[`kQ"a#GprU1fY!/.D+=Dc/fh-q;+SG>g&\edSj9VbNTB+`aU`!g69
-F\@";.<m!lE*q-a20PXR2&.,3HR^.TNmK601,=0*/fA,98m0:()Zj8h,;8XjJ0iF73+U%Fi[<5H;)cpZ4,%!lTFi;"\&MXD(GA(("#(+8f2?:+<N$Ni*
-Jd/B\4F&4qHq=Bbdm[*'ZZGYnQDqf)6.?+Er,WpTiGNMPQZVRYgq>*T/f:2)(<Q#).f_mR*Q4d*=H(d5NH1#m<?td,Zf\#"hAH7\R;+>Mn@&pa*M0/($
-SmZ/FF)AqD=hE'.mqnsB?NHg7F*Bc2;%+Ui?3EI[Q5+Z3o]_m/Z8;T;.'XZC$/PD\?Q)N@UI]b?F7@kK2"g1e/7ca/G*Banb]Zt</rkF_V<;GMEK*Qk/
-ON"-ja-[<e\8c-70>OBA)fZ:89hHr$nM2qf>=EG?,>haC-ZP'bUD]5-Z7u>MP>I.A1reFAuVgHic%?mX%9!W%F#jGP&:9>l8s4FVn,dL]ej7DBE4?Em_
-dhlpoaGh3MqeZ*_4\@,"V(f5i1mjEW+=N+cAh0@-q<TEW%OK]WS9l9kVlc3?#P7&(OuX2uVd9m1T(@DdQThYYL1Wsp\U<9P^)nZ2%F^H#HD8@!b?)e1]
-nJXiG?5KP6ro_^R?@PT&$iGM9"ln+o:R2Dp[>kF:HkiCdVtJ0ZA6L-.80j\o8]'"ZO3Q1mF%F_U)Plc!ZQ>?i)YS`0&^3&DRM''0DGXU;<B,"kDD<(R`
-pkTR%uWl9_YA(Zl-bHq$"tViuaXC\gnCiGQt6q;3b5L0LThQ"nj!UKK\mH_p#?c"6sZO"G$/@p,`WOF;jZD.K,C"A`[/JF*.^nD.Kpl'$D3>H^HDiApT
-(>]8K+>3'_t>r;5Z\T08+_`HS%?I)NL<,2FAW>#`)JD7SBl8HT`1ja"FNd;F:"dUMo+'XTOEVI)>KZOt`SL;aof]u^=!l(5@JW64s._[_1tP#2\8R@YD
-;Wi$]HU]Ln9_<:r8GJFlUW6*tZ4@4j:UUO)*,C4Ie1qN5cho>+eZhp:#L.>iQ+ga`Z3[?3lj&LB8gc1(Uo9rs+j;1fR][1Lrj3V2lSZmWS0r]naU,bGb
-RcZAs#Zi10(lRq'X/*Z.E?`h>Kc(7.:BL<4MLQs=lpeOBW@Br7N&md&Kf)8AY.g,fY".c%ng#tV`JIS>8k<Y`,$c0kcDMQ!8hb6lS?OXZoEE6^Nq,''W
-bt@_(eJOZ(DULO6>j:M4frCe8Rnkeh0=Wk@uQ5],^X_WW?t7\57.`698Bl4<IK1@p>b2^+(FW@6hro$HR"[Eh',jhWE:5cR\@,ff>_eUk^,-Fd3GYbNc
-Mn[NP%D9np@$e=;:2)9,1AZ&V(PJ@C5"03HH[>_OBeNX)r$FD?]`Z>Ar16;-3\Rh`D]M9k3Wt#R0fl)KP\'\HZM-$kA2'e/>j8QlXtp]hNG%Z0HtiS8<
-5&#"e"]JN@ZSO=WRohmOPIh!3b-[8d"&Q+/Pji.-kgFjc?7e/d*(?q6Nn4$Yd\R-CBCU>,AN6L4>1S=VPt[?'"@l_nHl07'D+c7suR5';#Bg'6tYR`9[
-ANlk\V&dS>VO"H5\,.Y04dVZ\c5mg4*TH9tj$P#iJZ;Zh%cUOH*-$0>U"$nn%+lZGWqdKoq.b>SjpcUT'"N+%(:If7],'+ehnQGHGG"U>kf/um\"M''3
-!+#H16l,+E/5T(8O1tPOo?TYuii=a0^[6OHeQ6)uotN1)Ft>j>pn*;5rGHR2\67]!DD'lIo@p<uR,+S2Xod->fP<Rgb?/Tb/Y]j@%=$A4`R3*Ka%f<,F
-Fi+>PW@7V01]mH<=ilb`-2f7S/2@U'IO+1&H;fm"6h#j>^.QjkKKog:Sb#67AhoP1o5BJGC`:;JRk.f0kQL[9]8,f$D5#^qgKC8gL<?R?%f*5^oHQ*7=
-E9ocElX'm<7U$_S<RTf9CqoP(5kir@NG`ZT;/R]r*GPm1(ZM>AhdCRB/@#C)Tdl[b3?d4`rW)eFW$E/P&F-X^\-NQXf#THC&Wp@%*k"ZYltuqk>R(62F
-&ia<J6IPU:oI*T/E&EA^/Gk&[)#8aN:E(*]ac,8hHUiH&Ar6A1ru+2oRNh!MpUVCKc7T!(,/TI&<QB/$a:K`t@C0kg;`CI9u#leK;E=Vs6mBrFck\kY`
-_1+-/PN5L998]ArO%>'??aW!B@hMP0?^-KH%BNs3Y\'+Ji"q)BY(gqN93-k3KW.jRF&50nHST?ELE3`hU5^m_1HQ]!!/CnX_5`_.d1eq*UPa[F\,4mI%
-\X2mj>j&Q;5;2sJgb[e3kh?='579RZL_<2+;DJ^5QV]nEl\/WXf[gSe%u.=OKqZqMrLMT#]$YC<e`aTl`cppBBU`)'6G2,'L)QSYea<%)T2Upe3pudnO
-3#!&qYoQpEsro4#`A`[K#*WN0R$:041g(AapsRuC?W@1I8BTW)-K)1]ej<$;eA8XS:1$oiTd2W8*8dLL$6DMMp!D.^7JBD#?2B-Y53FJCM!C,Kg:;*s2
-L//;0=^dSR8^]:sZnKL<loj%E.npEC*E+A(J\F.hio6_j=eiNN+gU?cB4I;&#kcBaeEmA*R<^CC^Xsd\#&]e3S$o1,&G[gb27lnS.aI-kWfXmS8^>FgJ
-^$SjRCaWK#H^FM5;lXqAj'*T/p[8$]kbYXQ6M[S^7'SIKnMK8p/JH&q6d.H=k&C9lWBBFHg_=p4_OlQ16%>0$JUN*.o_ai<cE'#:P-KUWmfma_"eAUc[
-pYpRGqc--)r=!<aF`eg1Xr?Xs/[uO*#;.&e`Q`*OcCC,_V`^Nt_`hPqg`b_)P"P820'/lj13#"e[FOk8c<?B[)K/5FMgSZn(g$.O\V`%Q/Y.O5A0>;k4
-'/gc:<"o<lA/OK6i1H<H\!e3J>D*#r8</f""%h":A`ktg'dJ$>WXTpiA6cT#%[1M=3FA;=3N8anAeVJr^'p!T=(=[*7%F33gUc"hB^3(iT5N3<M*j%8P
-Z4sq6B8WIgR@2m8ZV9K[[P,D]NTM1mmMRnl,=AT7HQVsmGg+2YoJ6QDJr1D)L,Ob##S=_%MUVFOC3>/qAmq?T'n/ABoE>oX"e'Z>gCCYEkHM3MH6mQDh
-h8%j10Z3j8S>o/h%nh::-g&-,XIhdUQ1?NGP&MPBF.a/D"Gk>N^:a2[Tp>QE[Fie8YF[+!U19\3>E>,>$D<KBS=%GE4_X97cSel,NN0Dt;Z(S*L0sd*u
-h0giJ&YcR+Rp*!N:qaX3l`_6P'=\h-j+lY\%=,7>kZim5OAkdTf+eiYSch9H557-U#aHFmfc:*2]MnV<J]5k4PqHaP9^p%!O!dc0=daZMq%lnB>)8#$*
--YZiY+RsDEMP8@"is)@Q,oZttcmL"BP"Q.*]!EG!qZ(\OFW/)H9oqE9Jh`$Cd4W/j0g+A\VZR=XCh`QAY_i&HJ:&F`pn#K&iG5V7e8dbE`Ies$'=3'Ql
-]q.eT4+<T@qnC6kfVQV)H&U<.bLnF)nY`+7_WTlt*lju3+n#NBr[;q>[pBH8kjDPOpbh3T;RS),4f)H:OcVEsN:jm'b&rI,C1I?-ip`>X.b__)olag7n
-mdK`fcS<>-t[[VBHL(do_Ubc(ba>3bI;WnC*90CrTR7pW0rPp)BEsA\6esC=MCuJA#@[q7/)M&n`ceo*JRDiY\(j`ij1u&LFV[G;,Zq=mNPH3,S$$mW+
-*dl)=+')NiS!P-Wmc%>iS#\'PWOP4`%(F@6H%>UVckVHINQ[I93@:*/(b$K4S;U/'BWo.;'Gue1t8@ARh&&jiP^+e+E6ta'mqNOi1>p#,7orW?ii-@4-
-PJX6rsTPl\.fV,9NmeWd><L+%UHC;a_K=/rMTG:?Em2(3%RpM!@t%#LbY@.dXkrnl17@JTTkR[m[PE?0q$@gqU5_Nd$:o";lCcdl-,R::<KlL6ac)+;N
-)(JkX<ZWSo3F>'eBCII9i19j^flop3V5oiAas1t")-(-uQbQVhYqW<kbL?O?]$N47h@Cl\D,?!LXQm<X]_D",.^p0DZKoYO+KUI9o+O#/D/i?U"$>-CR
-DG53.Hrk$j=YB9j68?drO_.SD>K&n53Oq5)&lF(D(kd==q)DC=@7=2dUIO\>,B*0M46p\Ym+Ps>F&_6'3sHsK_IOYR*4Yc+9GT904E;b&*/1>/iBukAn
->JN#Z_RKCc-5C4riB6WLb!.HpFs8=1geAa;!5J\2_.1!/:VJ,GP1rEf6S=aOi2,nmXA.>%e"5FWC1rK?d<Q.!^*-*GcDIa@5B!A47%VSWDL5gChqmAK#
-?Mq^Xqeq%c/bthM^eK)Z8%5h9m:!nM4=3fpKb6`JR#Vb%\_b,>3eu:NZu=WX4Qe3)I7]71FOHN4FqdktUnN^K,tkATKNo$V4XD=P+N#\sgE/.,CPMDH,
-!1V%II9@l0DB$Gah75I+Pu`_ec*[sGMtbRFknA>01:<#f=#gfZikj2pb]UVU5\2t0o"*pm_/Stf*[8aSXqi#^#\;Y@On]ZhmZZGis#C0qW$8LFqo[A'`
-LmbN#Q=7r0YCLd;==SqE:Nt:"WU?oXU=B4P4nr=Qd4(FV8QI/f>7)^.oa1IfVRBQ;V-[DGI30#++a4XVcKaN^H6@P[;iQA^,;64"eQ9<T0+b$SfJ(91/
-R<Z<E;;Z*SZFFW&RJGQ$l',g^I+3YE>=PKmWi11H9K`_=*@4Ftr/a16(k(c%g\dN==Ho\I:7WtQ[LC7E?C6q4#-1\Ijq';d;U#cE8!.:_nO%c]TE@LA`
-L"g.?%u*-`.cJ5bOMI4:02LT_bOuN@V1?A)P<hA@M=\Lnj0*W87p@".XO24>Ws[pk#'Y2(FcGC1D"_P@u##H/J6r`$q.U".e<VlleD-`(+@ls0]VAfk_
-;D69'9+;*1[>o2YErlL3)(Bi&2oahe\rhks76Q;jo8L4YX]hNu.7[FhZZ[46,p(pI@</D@l7#GV]ihVYF-c7K'CKF,GH(,OBq?9:?[Z[1]&71XgGq>Q>
-hfs&$UDr1"4iH3+TcT<9CqbVCJSVs&4aafFg=L#[o.`%lZc80Q^SRM-MUPo4`'iG?&US60@:EB0c>+t?QMNE_I8XOZd0mfnH`Y.+b:XY$Y:VDdQcnJ'*
-C!uD!'.!R.b%ugY;@2!?N_O>*o`=r26)Isq(d6YUu/paTg]:8S$4)jmK,Zr64nE**AL[NjV23m?u\&skr!5ul8$uHZs!d\-GrMJ:-:s16P>A]N-f#2LZ
-aX&Q/*-G7PQo6je>"8gg0PH7,-,(BC@B_Vsh0?'@bRBXagH?6LHi%hDVgF]lYFi3MQfIa`!fQK^)W=lbB\6kT:Ha%*=Ph1&f1)BW<Wl#8GDBjD2X_l:/
-f+]SBEF0i-+JbTFTK9(.[(4YDcjthSg]?D[>AotFe!#I%rR]?.e+D3AJs(#fM!On<8!:WK/%7,U8Be^Wj\tVSkrnKD;-VCi\Ql)Y/C@#R>qok0%#e5hO
-E3;C51ZMefF^C'*Xu4oa]KI#M`c"-1tp^/\C8Rp53?F=kb5%7uuFk*WuLeg7Ec\ok"q#N@e#f4_5b1;Gg@8bP;SO0+hNF7$Q.7T.ST6^lKQCo^;Z6-!I
-gJ1G%-f@[GfV[PQ-P_cek);XGF)%FuK,Ms>m>I'aOePR/+24$'=s(qMVpdhifjU5s+]BSS[o/iEAR7]>Z>Rf1bDOu2-Y[Q$X07JlsFS*oZ"gOARm_Wd3
-6L0PkFp38`;,8gjC4ksh6g(BtD7I5pr,ta2irZ:OJVSsb1!:+1I_esKl%*Uf-W$ufShq<+<$1lL1XgtZ)CbSr5271/gJFRaHfoNH;A[s(1fshr#G.:`#
-YH;A)kXA'.F=.8<`SI1;:,`jAfprc`>5gC!d;$'qAOL9F*9n6!=IlJg3p`=bI3ET\dg[NJV&a[G/&"gN3VI4ol(ch4*L!KD3`V2<Gc>WuPS6,/c'r=ue
-Wdi=al_\'d)<!T7IIZl4s-+(nhi9/4)r6RKcL_a9Ab>kK7R(*JuF!^0m1Yc]Jo;f(3Fge;niA^1<om($&!ln>ePO_h=7O&R#Esir8#Itk.F2n)gQX?WM
-:[7[N88M\)%A)"7CjR[2R!=m%F4*oLj849H^9E2qH^eK@=5F!#U&7X$l/cAQSNJ>YV_*ll#;lHrF:WI[igP@ZRedD)Csld@S%EZMJj^)@7ri,SOt[+ht
-%:0`(Vnf4<t,<CAV;LpB&\bE,,`lg7<hMHq_Hl*RYJ@l8q\D[h^:D4tI[QPnt)ZsPQG9Z?+PCH'9caPZ.1a74SY*`HV&\W/"q(t)YqZI4X'?`@YF"*?c
-Cn<AJ2*!LRqYp<m-gc^;_H,)dIQg_q<qAgf%9]/]Q*nT8L`d2h=dHMaBn$#BmgU5[]6/uk7RVa=9q;$oSKnOSdZB#pj^;J_LEAp`$9]XLtYp:h$BYNEA
-5BpCXVoMYmiRo`-$=+IXnP119ZA_B$e]SW2gM;K4BVuu<J"=AT]!r$Ni+ol.UcYu!R^JsI]6r%`F_S$c='0:&Pi6&#jHm.GN/a-?KA?g;k6>he!]S;]^
-I@hpS(e"Q79=/8O`-=60F%sK@l?45UGO9Vb\]/&XD6@@`?XsHWC#jLf,k*=@m)5#LW-25N[Uq)H`Us(eghH18G;I:YemEK%0J+2f5#rO)flFm.s;4YMu
-@,o=!Gf-.H`HpA?X#=\"r%g,PG:b0oF/W)5Q;aQ#+bPYu;n#:Md]_Dbt/-NM!Xpi.u9YTiWj-;b%_+dU1g6FLCMH9QB,A%81Rl5_%1k9bDk<h>rUAVA%
-f326U_pFC$c+qj#/jMKZU8BY[W]Dt-\d,t*1Dip$NoIDVEKrmBo7aY[6W3?X[06N.raY?b8+q&6*,11tTG`m&sA\D:oD&mt1T%Ai';eA6@)^F!';)jTL
-+Aj(&sJOA?"cHNMR[uZ*e?0$pcFo)mB!1HYt"9.X;?#\=iLOG.7DB^^@G`6=M]49a"hNeta[Y*YTm55npSZ`Zs`=6?K9++,]l*]oF4dV!`;?-En(:L+.
-HbRK>9:W)aV@1[2\-OGp@oE@I5?s4ekKa0Z-,u(O`uH5C3#,J.mLHptJ"l@^!7_G_<H2`V$7--V/#m$BIPmAXkX+crX_Li'P-fke5)1#Y(<^*PL5`%q,
-/@eOJBZ3V?Fg+4@=>KqNFIh8HbZl^h=8OT+tT\`L#=Ak6Rnt^Hsm-Ef!2L1i5`+bFUenuHs;,G`*hdNI2)u"7uP%f)Lo,u6,q]a28SlIjAk!Z`NJ+.W3
-NT\D.Cl)"Wt):%ALbq8k=*sm=Ihs-_hV:I1Lt28>+AUG,ZJKVaN,s5S/Q5gnDcp/!/@8>cRQ/E3Y4!iuNhV]ITb58e`k-04)R=%q0&27[-^5k]N@%U3n
-o-fr6/(T/2sTbKEjO,;blcYRIWhZZ[uHjTCMD;RMI-2f2E=T]ouWMDa8;5.2q_WM2@GM?B+dE5UPr<qU\f-m\G_\W8S2WFXCa2$i/lgO%?.VT^'?!J@N
-WEmuf0E^ZZR=29N3dDFq.B'F4mb=nT<:/#PPFa,_s$%oj7K`/s^-5L&<Qru&UY3l:=kWK6I-P.HrW$E=k/mdec[5/aPU`l3J6,)gI.@d&el#).=5m*nR
-&^C.r52@1-pE*(.P6WVi3u5A$i[M8fUh!?U98/p<%720dY-PV&\<2PBf!i&6?LA\c>gC]_=N.P2k?js4M<$\O17lUV4`qV]K449-]N@9E0?%4eL6ZZ4e
-Nh#kWT.gU\3s=M1_ZNt6Z\Tm0]90HI"s^gTSK^&L/fEtXEJ81*N;B(At>-oq%Rb,*;CNk@IgYf=m3tc+&?5b5=*]heJ-j"!U9h!g]9I?L+WO7K48;8@"
-8J@[i4['58_6in"$,"n1X`mTQLe@mGV_Di8t2H==:r(6TTo^[1hRCms_LZgE8,C"?j$sKajsaaA6r*a0ji4qW7l"edbfkl4'#'"0698FODBmcjD6lUtY
-7@(hn(D8;1pE%4R<7D4dU/_#^NtFo%BK4'f0M,t7!1<,\tkCZ6;+3<1Q&1J#%ER&&k7g`&j]/3)UhdkKpXf)!rn(K2jt-ZDV9/P9n@\u`/0k=Fc`hU*G
-I:=+0(mqLU,\g5o#m-,Uh5!!k<2T^NO'@R%8j_%IOQ&S?(O,?,/)O:Ji)iAOKRpS@-@f-^l_PAekfC;?gZgOnt-@9E[oY_^s9nU\P60<#+CrA;1[rSk"
-n03_ECt?7<%d\#Bq+V_&^cVh(H5`,-;nGsa`g`EMJB%[A";@L6\Dd1B6EL=*C@2\?=&A/j[oVPbqMnGUnW/cX7U1:gPO)-,+)p-g1YWf\Q3/14D?Tq\<
-&kT_2"7\9N:P3.o:M2gn%apmQ1@_o4Tl/!WclFVA'e)\d;Q#8LtK4m_1QJ$m_NLV*MC^DMsT!C5J6iLSt<]AEd%/S\gKAE,-);Kk1-Mj2*&-@Z$LiU<C
->;UYJEu[7@`1D)OcpU_Q>*(YRD9_!u(q$e#ZZI;AG`R8[ArfAPsaPb!\=up#3.[5P_c*=s<8c2E1+0Ma4_pVWp;dH)=bsK&NQm`>Y=..WrY$GJQi*/uN
-h.acXb9j1]j.,H?G9CZV"L6n3".;,nJ[T(V3DaLp6"DBs0+Tp)]#cM$ge_Lq8rXP.]hC0LX0:#S[OQktpL%]n7%N9('(5`5LuiG9H8diJ>&aE!Y0=RFo
-J4eF%SjZk](=[fD307_cm\OYtn;+kOj5'O&$lB2n)_SE3PAGk.k*\57_R1D0]-*sB%<Lo+XXh;3;[U1l`W?"pd,]`)8'RF8l2`%[dE;eHiiSP@9FD&Xg
-Ii*?r,X3i(D,HQ6'd?pdr,X4r6)t^MZ,=ar\M9FGBqOCiM+(%:U2mP`^IqJm`)b3MMtscQb\DB+(iAbM0G9G;l^*PLG_S54CaOVB\i66<GWQ$h3C%$'4
-O7slNd#@G[<[`!)%\-DG!Kg22cTZk]AL>rCpsWoY<jV\eQl`HE&Ko=]M`Sk\N-Yu/ZAc/Rp"q9G.oD(k?qZJ>_&jS"`LE2kLd<c2m]AJ!-d:ikPFOF'.
-O[[^""I:nfI1KJh.`HD+/T]fd9f0HQumJ34'd^XQVp1V!(&iPZfupldk;Q/P1.cYP<oAJ(5cb"7Kk[7Z9$7L#1<-$O^33p\(R1O`;bNG-@^MHISC?;@h
-7lDp$1HL.Kp'Mj;n!'OgKmakOC.#r5q7^Vp";epa]RkbX1g/8G.03T6=HKNsu?SC-<7i!F.-4)WH*`;*.WQ<oC9^U<r!Ot9+ob3]8&Q[/A)G]UkFi.S&
-ggd9fJR*!bQEeNl%G:1I(5e%o8bO;o^Mbd9WpQiIPB[4;uf(4UY_XA]f_alO6bnQQsZYH:s"T/7**5p!XHZk3CS!q*KOf27rg4/)!\SF5Sp?%.l]5Fhs
-l'77YlulC2KP?_BJ;f/8g56)PG"_Rd4E(>o%cX\IWoVsV,h]fL=@"-+1l;aJ\YSeDi(DU,#HZ!]'(9)uQF0ZZCgCLaJ=%9Rr8EZ+[qO5U.5EE8U3<9.2
-c4]%SRFTt03kj30)@?rmNF1D6D?&\k4d6*#+B,If$'INrT'`1+gV;GeIGja[[%W$$<E/OI2i9-n+?>\_X[&&1.K9#@rETc&N,IU`Dr;,4Nf)Rj-u+Wla
-%96UA@BWn<%d9m(%UfJk!<r;P%6`J=a7KpOAK,_lmY%!3e$Po;%)IdcDC&$aYJ8Gp2YO+u@_smcR1Zc)l79K4N;Bs,L5.=4hg(gI-!M,W9&]#7oD2ZU3
-FV_iSmi",&]4n!skTEYUOSX;W;B+kK]0ap.##^CsrA"69Dp*,XMQ6'.5V^WTCA2($>.hCX_";/gsCJ+</2dG+N2EdF%]*Oe]Q*l0\!Kp2G5:OAU1k**/
-J@W[@b>qn2@'G#jHe4<?WA.=p-"/!"P`X(IjR*&meCt'$.[dS0SSUNC6.+tda7Q"".N@r-mbIX;-5l!("leIuQ<^kuHc>QZ>O=K\)=i/?EpFfC)nm./*
-9;;X,'e@`Yg(/CCK$`1B21_<07K03X``4pNHspWW&R2=P`%fKD[jT3X2J$Yf,!2Iad`u093!.[/q?V7PjQO?9HeT*d[=1^kKq%Ace-64RR_!`&rAMDCe
-L:dYB/_bZO&Au$H65NQOXtWR7nH(hq@GsE@$]WVA$0jcBP,>X=f<;&QHS*\j*RtYK"1sp^AjVta?F&mm^t7iHO3][VL*G%0'5]9eAUSOqWh8AMT1s\^m
-.C\(1ds[_in@7AkTg<3U<iMr+rbr?Jfk<iGnLiL[`Q7q)2Tm/C\W>S1'L+:OlW=@Nr+JWDtC5(R$^hUElkZC3uaBg9-RJG(VP*.g^kl0mrIIbd`.C?"[
-ZXU>aI>1S-[4N$gV@I"=nAWbp<JVP52oK1NYe1i_tedq0QedYr![`/:JJ3*cu=Ob4jB'F[mH,ke&!>KTbC[8=gMEjIuo#.Y@R\YGE9(#&&s'io:k*"9i
-gL]%uPWg@/*;<pPsdBXKu7-Y)gM$l1S,ReNs<%D`iG*'f%gNKXSW(-rVr!_CdIRDbCOXjYPKSj/K04:dnnT,iB&[%]Vr:b*42Cc`"ldP4tj(C$oJDtI>
-\bEO+hCRCJ?CUr1OE&lQZ"Q4ejS9M?q4TU"LVQe-6KOU73TinHKi*7sK6+&^Q;o?l&_cF"&koTZR^Dr^^[%Du,H$tCgP(\X&#+K_I*Z+nAU1a4*//jSC
-%lt&/:,6'\&ds@$jBT,T@$27`IF%GU4'o;'BfudcG>T!WlY?jqYp.\mSj/W54saK+u;\bn3<X/ei(`[qks-6_"BpdqNUNVM?nq+.FG1GNu+faJr*3r!n
-SNEZ!>!rgJOWPZp:[;!j&V.4APIZGaifX>R^j\<C&4)F%nZZ2e%B2]@Z:qHX-ci3-<?T2*L<2m^Cl9H4!07g=r[4s%<WD'_a=i&-7=t03TRG$OJCQELZ
-.eRa(1RP9`u+cL"Uo>@Won`/THQajGY![_aYO'.f!QLcEu^+q/"nK/hfRQFfr8Ri83n*5m`i/ig@jS822Z<:mY-@`i-&T;54qd?F$j-h?QaMIgJL:Mg0
-3XV4O=\YNSZUnP4O`o.c*<5)RQ&N41<kNET##G]e"@E(<aPrep6lG`@-Ir[Y<9Xh't:pYsPT_cNE3>\HS+aIoaKEglhNnuU51[!@-0/AB*82J"*?k8=:
-.Va0!5s*lhgE$>`n\?[()p%:Q*"U#OeS#B,R(-/'ii:6)Ap($1l*nte;DuML&Zq@.)Fh!mV2q%&Tp49R?6,ZOIeEW\Ml4VKZcCrC5<DSXqF@/*``<MM"
-Hl#PDD;U9`35?>RO6gYGV46cCY,-ak$"H&h23t5K.WH=!fBf:E'q(Fe7<`Aj#CdjMcTR<V:LDbjd+$OL;Jq!b0ZhJ&NSsW7gFr1>]P!1qoI$UlQ=]@Zt
-b*C4]JON[*39Xh_h@%HIee70V[i,,_C1&$qD%s@%18*bOM6YbmeBR'5gX6A/7AQN7`_oca+SQ)Z%k;I.MmJ9Jf?r8CrCh^bhY;+)hX3M5Z<NM.WCo^Yp
-mA9jhd;i9?MLf,LrF@5(TE&M$2a.ZD`JjP_-Q7t^&l0Du_(okf4RWRP?IOhE4%CV88rC)>==_'.\3CZW9=-;:Xm8@h<tg[\ajAs<Q$1f)k2CV>rJMYfY
-c'#B"^)US#o6MB!h?_$1EI,n1e`Sme6]FXpZcr,eC^")/eR@4U*,sUU/LWXB(ShV^fXg[G"CNF20P&2gMN;?ie>[8nlie<baN7a"8&jo+A0W:.Sfq+Us
-dTD*X;;ipUQU\S)4eY1p=#d5B3i&GJ0lFB/a3<'S*cd[+G:cJr+t*#Y;8SP]\4Yt<jQsH+h5S5.H=n3$%4GJo)ZMi?.gfIW$<\>eSXG"9D#-`p8%WQ&5
-fK1B3uN*E!.s4O>+u&$9^;$L)$%%7:u;tP^0WfFj1Wlg$tgs9PG^ssQ#\+MZ;n",5Bhk9MlQc=\.^Ns]UpCU-baUXF*Od3ABcoHd(k]=\\k+.c!<48+[
-o&Ml@M4:+%4.Sj'.jN^Q!(-GdL40b2f!K[GABo/Lu[=Xd7@&8eets&?Ao7dGLZFbmC,%T,":aRV-iH/?5%5.]V_TWUAHqI5*`$qU2Br%`*nV/4N27d@4
-g2M(#M<dm[&Ho-OS2hZOE!bJZr\#]ZWq9(b(1's>9K[]Fe2dWP`?@0af8:P<!he..G,<;1Q[J;D2TX`d4PYA&Q]_KiZGf$Ph@<Gk$G+1P/N@A-<g/PRC
-$/iG[!oB!i;e"JX1$2qLB.tK%S#/cifh)"D*r%"2uW.<E;XPn/UX,DoTb'9SQF#T,3@e9<9W*$iNpba%Nlr[Rga^'[]`j<q8mZOIPn[SK0M:EM9,*B"q
-@klZrF?TH*`Wpc]Q<TnP#\\6#/8P[86,KQ&/-@3%f#s!+K^/V]6n1HmCNEB;E`>#3,,&<-cT9StW`).Ce^3$`:"gtqH1&W$?(ab19Rf5:id=bMQPX@1i
-"U5c;<=01OIDlX)S^c:)u2[iYJ/PgBLdZf5j*Zc>.''8[N#9H2IkAG;G@L-1b;AKH0PH4AfBG8@T\O=PG;+5S5:&YEFKddi5ffh5)seTP2bQ_$.:dU?;
-/_??q7C1=1CmFd^L>?:DdX(B"?2YED\eaJE=tnWDq*enl@<H,laL`aVpgr2S>`<c#M,2jn/>iMs!l3"Xp_QEf>1ojDHU;8T4+*l<"[V=H!VCK[@1Uq4^
-4')mZ$uF#!oZlWq5baeaX>\Harme3iEi_s+"a8j.meRst(-T9-+`g0V2G*-BIB&(LuO?q&L,k\,pA@^@dl-.qu^o:2ta!6VpcH\hFXqrU^L_-D"d6HbU
-:po[>C0T(*2^p^DVK;Es&TK$oG<m)/>Xg44IQKP$YSf[lb!6Sa/p[jYf8^W2JBjVWS]?SEUL,=C#3!Dp1aFFN5E_k.p?)!M?I>sG54g,s`maugtIW6U.
-)lT/ZTZ6l(Sb#,UrLUG/^2?Rl/miKL0&+6.[gsi?=:./+[g-pM&Zn(#.4e&9ER/lN)D@Mh)4Z-SprDFepQ(r[5.7"kY#mbb!o,LH@OG_t)*[nm-F6m]c
-\9dDo(K<4MI,A43#Z`Fj#N\cf(mke*La>$#1JNWML:f?<K):1X-7Y7@!OrCS#5\I,h68`_SV#o6c*n**tI#foC:flT3_eZ^S)Q"^aq0,\U'Il"4/cF',
-#ap=)/JNS2)[BdocZ"%tSC1OE6bS,Q-jpU9;WW8=_A?D)Y[0C=$eum/-"&MSdDh-?fRJT_&6*=1J>WcrV</-VM7(1n@r\VD2O<&!H:eI>fj^1Hf!gE5e
-6q)CjQ;g3Bm%1h2C6if'hea2RTcFVB`r[@^nTb6ttnHb7lb[*NJHqpr)fJb4)<=u"=M`"%8Q6BZ'9@<W+3gGUMWHplGJcYj\`b]*Ra3"'7ujKe0J:e%e
-CqR"tDM4hoF4hH7@m"!.D<LLaREN&b*]3Oo=_t/KZ_^ps)[,ai;r(*;d;6ZsB3*U_k8ELc64bSNE]HIMgegUX:Qq<pm:fgr<a;^6+*%Pe]cf"8KG/+GN
-+$6n]-:&^$ftjTM[-]%egGb:=g]"\Uc'&r.rWnJIe&Q+A[n%*]kPD[&/m$Zjm^<8DR!;)7R=;C-dL#R0T9Am2B[4ALPg.bSPm%ADB&OdL<RfsY@a;'(9
-o%a6Q=R#&$g'FHE*)`CerW=<#pl7&cp+,^J_*IPh4S]:AnO@WZ.d)M4K*n,,t2Sg:RQTn:H>13,EY*=fg.>Um;a[!i'7W#+/%Arr%G9V9(oT^g&_QU9g
-NZ+Ji%G*!3qXC_:cY5rdZn>)hZ%Bq8PU6*"LHH+k@uXYYfqkST3XMgd=a]UKg"C_\8OlpKgsjCGm]BWCt%nGg'DoJt,W>VFfO]*Th;C@kEV4AQ92%ARC
-qm[ZQ4$ZZAd]1.c!P7PV!3%V,asKO.mA$^LH$%4Ok*#t=T1^Ci17B[WHK%s8'@45)O&Vd?*us6EhgMOlIIM0?&$E3[VLh.DfY(oY8PVYC>r@RmoB8P`A
-3YO%MY3'M5\&eJ'^X'0_om!Hb"7kH+VebO6uSt;m(6NqVh/5E;'K>j2VB0An3<8gfjodWQ=U7!Mk:ZV<bg&2jpnEma;E_E=Si^?g:gn=L/EX4]7B/I)L
-5\.&dQBK]C\saDA!m5u"K'hbJdQceVnBcKpgo`Af'F-FgX8T%HWZ#.AL+BiP%r\VjS'14F0BUtZFBacgp&TLS$R.6[r)NQ1ZJLsO3MBEdUZ>2p@035K&
-t,3S'j!K7gdpbO3+15A=Fi=Jbgc=p9k:3^RY,p'!^/En9,no3"4hZ'FF1Q;ba`:oWm>]uC_CT6^kL(U$HIh1f.PCHdI=KiDtV#iPK2!V4HB]9c#r<,BW
-U(1S'ZAkJf5+q!\d>Ccl6N(!NQuNK]h#/_O3sMs6bhY2^i`T@+fWH[$,;u7WD3=4?+R$Fn"uM.CG^c%j\E;6uUWd)G-MMmVq)Te*(3gq%!3M<a$iudi4
-AM;9G(JWi2qYm,<NYFPcAHJe+qh:O0QjcS&S5OXu?M<7#J7OF4DH38eiBnkV689h4`8rkn9!<JRcI]=HeI#2^XY9>3'L:#jQHs8"%i?c"XBQco!XOe?^
-R',7%;46Pg!9jC4tU/cFrTRE2J<(A-G=B4u!gMr0FEHa;NPup<ao?iO.iE[l9`D[X3)Y\6Y8l+]76K7i!XC;MuKhbA<+s)a`gWf*SG<t#K(U9pG3>#X4
-39#:H@uTnY<jD#*?Bj3pMB\k/=;`VmfiDWZ3e$TNDb@;q7>Y)K"`tMR'_i#FB/u*0E=&%ek+H[1dD;8,iU"SMN,1/aM-`AA/ft;thu=TSg1Wg![N+msV
-]NMRfluM8c`*75%hMP*)t:HU9A"sV'<6?VLa&i@;/Yu9(*HHRgOK$KJqke^Rg/o[^])!!Zh<PmgTEAgI!%>"Mt+[X*io8B<;LII=#PL#KWmgF!)?35F-
-Q//nKhmCoCHd6XFaQU_g[r6"5.!49'8s>!OL&VHEcXXO8=J[Pui#ZU",g-];e%'W&s(W^r0^soHM>5Sl8-[p>DE#8iFSCgcI[CVAdn5QI*u%Wo(A?5iU
-8o'0JC_"`uR0X$f32%,U-u_5K`tZ9)jdP$%tC;i&F#`jt&+Pg*gC7JNRf,e/p*):2X3SV<%89GK0^LJ._KB/N:23J#V'5cfUVPXjh14)gb'P!F-N%G4&
-agG=!)Yf2gbHMP8e#pA''8AJ1skV97ma>p8eW-HtQn@[8R%.@*29iThaq7n[]q%hR[M5``E1GJSflmL0L@XEfEN:#)iaC)Y/$eUo1_Q89u#_VWkRh,Jh
-2fFGghVm(]qnr-d"8Mb3L];XQOqLF8;MVjRIGHt%(9IOpbgL%q!iufq1<KaF5gU;9`TQI#dle"8i)V,,A`V6.Y/kb3F;=WtPqF3C'##&=%4g(:9=B&NY
-uNkO41HA1ih>7&NDBo9[40)8bA#0iRAq\J(@eEG-b6FA`^?Jg.O29WMbfC=a+djEoji<nG+:be<rP;U8#JF*p87H\&Z$i`r58NL)#sK9%*9M3YRp74gc
-T5(Yl2nYKe`fO\Z\Q?EXN+N7?8U^]J!a2CiA*jEL:EB$-r'YT";_665n'`rlDN0KITJ`jZS#NVnSGLAsr1t5Y<N=7FsF(Ers/%,cR([=GJRgD>9[29dB
-[PhU3+hN)Eqb_d#i_oWi^\VFBmVm<8T=<@jNp91A=DF^o&Y:!9tfNuq%/0&V"X&9;bC^Gi[LhT(uOM3QJAfE']"Yuc9_Tn9>'+tQp=da7n;WD?'S1JAV
-o1(*)O3.nfh#o"'";'Z)1lo<?_+N#4@"$-(+do%23S=#`17.9`EVfK&ADd82/_E-5`@L*NM$O+,WA&kZQ-\n=:L(5)GCTs\D3j5pP2T*LY"bS:9X(fj=
-i+8%93U.f)QKpA@s3qM_QcjOA=!0Tb\bkWqEu5<b!%tblbdh]tR$CKt87q0U*JpmsZ=K(#C.*HUA/<:nSa;Aa^JFRFcA0<O:u+#"fPAG>e<Z)**7@/r<
-,pB39E].kB6mZ3a2tW1)CsbdL]eIogr[$rMW4MAF8\'k%MIfHU/=>XY?C>pUl+P;)Smk!ng]ZoLT*L8f("n246!K7\ipUC6uXYio@#=fl)4se^RNMIp2
-!pVAk^]J'o+F;K%&A2D<U*;rV-u#NsmNp+<BbcH?nW&o!>!.kQ@M)g]Vej_N/\u:J8Oj\0;=nT?bJYkL4GJ6ZVs1fH1u\cOKii1T[kc-olf-0Zd`c,^f
-LbFc&X^Qm$@I-lR?+lS(3X)WBY&(Q,KS0(<,'KU8AX::`$8<E'f)q@4A&+UY-AJheD":c-0@h6dt/1fT,gX&TaA.,Ug>)NOnBGGJ36)[r.TEnh"2=^hu
-65o^r^ddD8\;jX!Wl9kU8%21.E[p)nZ%V?[Z'l>dEb5]O_aZT@0bg3@A!&7^gr.&o,3,t+Z7j8K>ALDW<!0Q&/%m2AjRp2\5LcGpZ::g27L55!Y./Z,S
-o;9/,3d=CUI=MW_Dh!?Lp\uNH#$7`CR>YK'S;:dr@S0.-WASj&N*'&@@:#>md:f2i$fPW(I8bPXD^%nDHq?5opt@/CG57lFn'm8N>NP,rDo?W[V24f#J
-7');lD=lP^<4V15)rltA/kqX`Tsf;(sR6Q*(Qhn3Nf@u])iO+<'!Nk=.S$>363H2)60BBZbIDoJ:-<KkkTrIlQ9"Zm/"eihj+_^]I\;pQf5416KA:QBq
-NX:OYe1s@OD3]RL5>R&q0'C!<],9R@;5g/#&PP08eF?[k7Tr7Gq2[G<(8b!=oO"<dTi#=Di*r[k#-J/7KGYs7V3q6*+W<3:5#k<:b<T[O)@$jeO;V3$?
-!)3NPT1rQ9m$D&TWR=>P'/+9%$SDr/C33ZM"e%[K:EQdL.hA;Q:V5(oH$%OsB(L1SUOAc^AE#2U'0"\3L0dKjpaP!BS8=@mM7>qO]:.I#^ibpJ>Xfm7N
-`RolkH<b1*Zd^O,!S8@=r:Hs$K:0p'YmLL\k:]Dub\sPVh^5%2i\B"X/a=W$KVNQ#4E:\*+d4dR!2-hD?=W1Ub?iV<n>6l_.@`o`;]9$(J$r@.\b!\9k
-ShLTQ;[IS4f`SggCbS.SUF3%dDNI>KJ0#d)e>uF:nNdXHchn'0UXn,Vabsf8Isc\``4tWch6`-&X#p0j(E([a'%\?JlBOInH%$0%*.;.siesC6Tm3Esi
-C<%*%mV97k4,M=RqFCGr,A)/J,e:'p@l?#mskAls7,iurL\T>gOK%rhu9gos6[T#rGV^[d)mE%4ukX>bW)TXX7=ql""1`:FNVWi2`XPnpHSUNTN;6kHs
-T_?-.c]W]W*NA51RS[PhL-]@d$e;&]M_R6Q=]rb%rU`SdHDs%:4Ud9AtsLL`@]lfNS]2_'"M%3@ulQhMf[!,S`os6"K?:Uge5.k(0uhE@uFFS3,40V,H
-M5]lFH<K0&A>oH,.2D-^V'mq4L%\rJ:oPg5=6'@qIZ+uAn^Bkm;Ad37c<]mHR/R24l2PqH5hiDIpijE^6jY>IVNLDW(j#2I+2q#cKXZl0\eOAC4RN'rD
-qXG&NN_1Yk_m.g,8)51$Ef?,d(kGoEF:/g&,&i2!?Ra7"gW8kO#(q9L25]l#DlbF]sW.9Pq$"B:l_B:+RWU\8ug:I#:7jC<iGdiFF,FN?<PbkI,d/M.e
-?spe\VEdfL/?hr=Jg)'m*S:"K)P4/>YC,d1bmd=73p@7aO6/uZ=KlV)HHo(fDQf7U*ge7Qp=BM%EVkVC=s)GJaM`>#[[gEr.D2g4$N;4Ie>Y2Z?>aC8j
-8@@_j8>`sn=nF`4^QKWY2Xh>btBJC<XC24XFJ*>W!4'$n7)Z)kIi9e.TIUZacj;Io%l%OE:BVJ?EIrd#EUd?K!sH4$^@m>0W>U=9dFu,4,-BA)`s^0#u
-*Zp><fM)53$^>n@4(r'l:G%(Wc>\"Q,,[?C':?R*K8j=j8=4e^VGt&Sa48_'/3-\E0Da''$9FkI3'\11[7t#Xfq@)S_-X5cOUah_J)_PchaZ,VqMqS),
-GMk4,m._tDk-%-Y>mo3\BtJl,WM<5XJ$-49mdRKW'7N)ZGSNN7Fi6-"hgK:d%5RpOP1cY`h>p^6o3hL,dT#@u^*dVtp/])B!a!;tF=ape%.ck=k0pR5;
-"ORZ!/PJPmY,LGg5?bacURtfKRGE?f)p^+O]m=![u`;,_R9#keF,P=19*n"21M]ipGXeuV-)D`DF`=Je)gA]^FOc1l_C^E+5!:UaeP%Q8^GPLg/9@"XR
-rpH536&`RZZn3S;r)$rL;VnW4(rqVBKA;2a8<c[]9*5d%`r$1:?C8S;B6j:0%t-i*F=7+X1Y!Y]?jW?'7$s,2VbF*[G+0TB>J,C"-p'+.!Z;ol6d%P$A
-ntH>#!Q%.V6tWJRR=8E^8rV&'%D(l4Y3)sgID!d1]U-:YGqPAB^=a&3NpCld]_`E?4aQUq_J(E?Ornnnp-LDZn%[i$a^7jUnUAP^du]qa;XE\p@)TTT5
-9'(U@b\ED$O[q3rMQ_s%B6ImD.t]ic/OJ`Vssinhl1/a%AZO@LoU4+]X?(:3bu$9iK1S"#ShF;u(s%:O4YF>]Hn"*D0<6Y<"]"]k0RG1"FCD4P!Msn'@
-<C\(d0lr3P4!YdE,bBO;-L6V:j.2C`d,MEGL\2V^Q6R]IXK[YYqS\UdD/jQTE]PgCWMkO-00hsI5V\QYIBLM9$!N-G;QP_JMIDO@H`_#(EQd?"2.;.7F
-!UHQr$d&cJ,DW%i&(?[O1g4mZAUC]WPUU:D@IEp2O-CrGS_n&BOP\Gtl&)<JF!R1iaOL(1Njq/uaD2"ooL<_iWcfD$'-Pe\S:H1@,WacU^n3&_:<2&tH
-"qF@J+I@t5q?><0h/N2o+GsF>FL\q.[:/_g<klS0-L[o3hU1MV`d2]q,nOBG?#NQg<F'U^PGmE962,&inXm?WS"_DM+Zi]m7/Ep4JeIcH(D9pE:u>Rop
-INAa_EY]jU_coQRWdUb(OkgC?UlMS&&YT7iS1DkbprbZoaa99GP:V&c[QiBMj)Q?dFZ;-Dr:kd+&m+4L^^_M@[#'Wk:g]99b8S`3-ZAfrA_:oP+t"H#a
-3Nn?kXfXa2'5r^&ZRt,[\R-?\@F?34KH]hqb<d0QrAB&2p5BZPY3:L$rTo%AIZ\U[h#u!':^m3Y$VJ"J>a6=/JW#LGS#hO2a=OV2P]Mi#g\[D7g/0Lul
-oiG`j4OA]AJ.'dmH3K\lsh\q'XXI'R0n.$0Ot"0jL$@dBd3DWfi6DVP`uh(RL>(#K.M9)+"aD\h4^0u+%FkZDWm>"3/H)-sO7E2H/"n+V/u@aAcehYm>
-DZ-6c>cXC.E9hDlOY!!I')o_LNXT`I\f20;D(5qTZ^%^tWaM[%`n,V2eVc0%neHEeDC.u<!X)$16eV2,Jo^05sO-(Y9ng`4[)3*umPfYl6$bko)&hOK7
-_DQ5EC!#DHDFgXGdk4g3ei5Yk;+MP2r$Lpa#>GXh>+jke%68<WFq-bK\%Z*DgUVS1d7M:9eR4O5#4ue(7PB<5]q5El'L@,2"@'cLB1_S5r-Y(=BCPL]'
-"imi09b<2I_JF+5Jth9P2K,)E,4QcfXF@"<R%g7\nQ5T!hPh<o71lk(*-0nLe^P"CN<pii"cgQ^i&#c\CD!(UY>n:Q)`XM@MEglLuBnRI08X%no/l]4B
-NXT&!]Z]mq\T!A+?GXBX'(fXM\_\g!)[d8FY\2(Q_dcVEpMFaP&19N)(:6.2;a\:o.DL'''
+GhUEUl[%;VZ68pHI"hM$X1B4"#h#MR[f[POj-!DBg9N#c-23DY_4aCr_O)P#"DM!jCVIL,c9=PohDa+(fU%tSP)W]&!0FLe]6B:I9*>lQNJrgTN/YprN
+ukK_jl;8Hp,JPTpD16=X82*R,JRR/QRa^p>qNDA3#XD&(W0gH7Di.!+^[[5q/i'b<r%,Df[&sD`@/lpbLo##iW#rp\XLjB7<C[t>t+?R[N)I4b@k3Mb:
+G+u//8n$e*I27?*Eg5<90CP+oJErn6r`KB9uK#^/urLUT>l<ijOZQ5PSZP?Y@c$3?2TH_pQ*9A3%Eu((2Osntbl8aa=CH2q$0]kASX@doXlqR/[*\d91
+Lu>\B%Di^&:cpXuj&Y,D)314L3)M7R&J_qCD@/Z-E#<mc[$/6Beb^:F[LBg,aNnADc@ZWc5*$;@5Fm34',o%P3]@B_Q3HuV.bV+&"`\%@+AfZ?=9ZGjs
+JU`X7cWhF_g?(B/@hRmN_k-G?o,4H+<e";ZXVD"!Z3(SOCpu_54jOb!6Na4t],A]^c$(e=#Jf!`QG.:cYe5&j8pNOO>RZkU50eA3:5ToU/mI.d_)el<;
+Os]bL3&l3VlKBdInbh`-nb5-BhmBulXaS@)>gI"9*J,\.Ed-D3s6#T@@iEM9c]<QJlCe&.d<FPs=daehr+(m73"):U'/n8\hE4$tjmXgLo7pkE!ALYmq
+(rKWoCIFXs0qUk_4V[_?Pmn]r8h^-m-Uj,dAB(P0Cr2kPdb'Ub4B_DXT0RRadaEcpd9'\MK9<j367jlR*WE][_>3^blV0\#QoC"I!Bu,r:T$,o\efla`
+4jU_=p_IS\r2rL9@&\I;tFaIX_!3_FWLs\]RDr5K.q2LX0m7%o^]8r&C2^=X-'j9jaN_*rR75fq&YVZR#&Wo-427Yl4AXI!]pTE-M_Rs5rD0lO#&4&Zi
+PtrkmdRV8%BV-LoPdDdT(V*P?\a8PmTG.[hFXiU@uC<@\/ULf1Y9DMrS7D!B2,!(#P8*rYa-kk1VkiR8lt4T,qdqt]T+"Y8_M=:>54!`a=X`q%dETAVJ
+/Q#`gHg/)#Mil@DEq2F$G(YNPCR?%H?lgrek7L+V/rV6k*)YWn+(&YJCRT?g]"4EE6n'UZ.paEBd3r8*Ngbh$?9t/DL.W*#cN3CjNigj?hOPtt]-O7CS
+jn_<B@?_2t:Bp!gpW;rQQH;D'K1CdUidp#sa5?L=qdc4X<WRgS88l54ch\HSq>54!J!gi$`F>:>JdXg5UMbn_lK(!*bMheC$\74?fLQk-&7kJ6P200j4
+1C/f/llJTe*WVN&F%!F?;FW_Zl)65Lt/_-1/IagSH20u-GNfWT?mEg7puoY^hk4XmXG=UNjFT:+dcpgH10jKLZ=G,E$)C5qd:$;B]9'cd7Va7LZlENFf
+DB-==pl0H9(R"@0!^n,Q+Fjo5XKYcFj$k#Q?"U4Q/ZJ!^Id>PM0^7S^5ej5aVGi4p#g?IgAO!_o/)`cQ8F>6$_pILq!_sJrAH_;G3GOF5/^e0eK<Zjt^
+-l"'FD6\-6]%@<36#>I_'mi:@3Y'd.Ihh?d!oG[+e[In0eo(5*82&K&S8d&3r^%2YESL4U@nm&T@k-Y!ZjpY.mH:Qf^=KIr3m0Orcf*r@+i4)VoVF2V4
+&$i9W_KFlG1H5Fs-#^ne+YC<"FB4D-$]KLb,04@5?05mu;`@^;qS9VrgbMm*=`-r?/QGX^=6LU2^KDe>8s"`Vf0Z$tmWt[(bi-0]UBGPp")A?A84F6oJ
+jb'YZS4f^uJl]amkp+o;Wa`gADm?U\aCg$eZV_KK;5N.O?sY(iNV)T(O"$0Jj6&'kP<2,mcH_H1,Q%/pm6-Uo[4t3B!RlSC:\4<`MYn$(Zt"V*m_8=61
+L,pBeB@/6A0g"O+21Pj%<``+o'9rrZf@SWD$(OV='Z.P9"mpH!;Ni+n9!:6^]oKI^:!&SOl%3+nleAE-)B]l!;h/W9)8Yg$@pX09N7SLo*'>/]`UK_,%
+kP"!i.CqV9o*>$8!j&0e7O4!u1@AA7N7"FKrE"hJ$l`'Hu,oo`H=I3>'Y!SH+EYKT\)q&Q#$eeh\4RJ"WJB/;HJJN,S<(3qeY8%0Bn0ksmXj_^P!`AEB
+:P^s<F!q8=qL$j/<-n.LJU(J'."08'[-G'A-B!<P-lGJZ$=:5A84L,IM*V%,Xl_KVF@L0K4NNP?\V<52obkrYQSS]1r61PEKA^;F\:G?r`d4",N.Oo?l
+4$TMUsDRgn@jHedC9!M3]'(,BIP980T@L`*iC^J<gWKQI.DBm6rml8ki\V`[>hr-*R'DRADGGauZ]0n;GC6Emrh]O.m`a&S4IG-=tlan^`A=:!@8;F_;
+CBhY6aY*#/_8Ue;ldAesN7Yl,!ZNR'F2pph:iB1OWS8q#n*f$R-u=*$j_C'\':O!XGf;L@+,%L71:.,TKJVM524W)m2"7CraYYYO!BmG?aa*^N1umP7j
+q%_fl0c8Y8Nf&`AOY%>lq6^RD__HA55'T?;D%Y"I,`sZWV\C+Klt+^HTchrmG?o7"Ftf^afah"QQmm^l.4S!+*`"oT@`[7QHE[3Z'^fcgI"#gf[MOm)C
+_.F,5<!bC,>BicYqgTC)Zm3"WTqN!PVrm@LY:.KP_01i">n\J"GgZb#6k+A%Wjojb8K1>>C#+TL9R^6^d*/?oX\Y$t0$/kGnXoP<L[`b<.<5>Z#%`p_Q
+010-WRW+H@"AoDcJK1]/7HDt/2]:[92l1@Ea;#uh[;<=r7G8Mq)[&kNh#<$3-KoH^\1(ZXl.lV,]LW&'#)j97&0kV";k3sknKD2hanjHgOZq1S`fK(L=
+N?VZi'-1\*k#Q;gq6k<XHL(@noHb]m6Bi##Cbbj't^nKEI/sfPpW$%bM2/HVJ%1/:B6BI'h)1hpoE!V_$1l^HT^tj47lS,QD.>l5J:RU]di._[ZVP/_g
+DS]tt8`9[,XChfc+t5(l&0-(K%G'Hr5\`%p?95\W9ro*b[9l7AHFLq5mGS=_FK*Y5Q+i3>k>DGp:fQ9pf@ZDU.JgY#B%.?]L>Ff9Mtt>A#,EN+.PU.BE
+-Hn+L2^N.r/4cD_@e$-(OoqqV\YN$d@4RY&t1<&MN\WHkAZ"U'%?8HDoOJM,$@;UO^N4l'$5gFp@TD;F?[l<6.hE,:r1Bk:edBo4YT2-36*Q_BoJ&rdZ
+@]'23K-.'WE(SEbgR#@?jWP:@'18"Ys`-&@rGh#r_iUD.+\/A8rS^ijt-Ai;)p5aVcHQ2R5cTZ>4U@@?b&0'3r_u,%X>\MFXfLJLg:\5S2mPksuW^aiC
+P@fGtE6rlQ/\)T"4VQJHekf+.n*8/W2if*qB6X#7+`2mZdm0"f`sZh,`:,+08#m2.4>[kkFP%#UZ3Va*\IJ6>r<!,V9;c0$U[7r9cdVl3UVc*[;6,--d
+j%a'cJg?P$?*hf5E3GdFFA]q:D=e%@S9AlFU4G;CT0g4jeh'p0)6@toFKSY4d^l*T!OuK<FT%%4XB\8i;Lc7%qRZE"^#N6nc:gCmm9X6oR.>(t)dX/,1
+&T&2AoW3n,GR@G`U])CQ,6^d_ItE=:$E)g.\-Q(&(]aVFPh8/Jj$X%I2T+:hM?o6Qe9[V*KTRFi(n_-r<u%2+eoIJ78N=tFit_d@q5)u2_\)6e#08bZ"
+Y9LYD^]r&"MZ!eNHs"k0u-`ipG#C,W$8$2ApYaZW8[jJ72;Q]E6DASO^/U=W2c[d57GI-G>hZnif8h,6G?Y59s_r62mS#$%R1)em0"5lJ0WU*WST7.MG
+H*O*)`Q7c#YY,$-AW$r%MAf9G:Z#1$,5@Hs_a=)`^3_)h)I3@5<AeJ!c*A=tcjqC<(6n5!p5J"1;Ph]MBgf)jdt3p!_KnD"tfQiaSb'.7:3i(i+B4Sf-
+Fh>W`hoq(se]r?j6;VkgJZM<>)Mk'_,,]9V6rV%Zm(LG1_$cfD'e-7d-qf\Yt=*"G;Yn_k\2jo`8(HjB:g"H7rRN3K\s2O'Zn;K.e'g]jJ,$Q_A,;</E
+7/Di:Cj3\h`Jf.,oG2sm!<H17Q+.<N3ap6:V0YmNsaU@kmY(!0l,1PW?0BNY]7*l?W;";*N)5PL$kUIOb;fqJ,k6Lm#a\ns,i?(C%+G:_(qG:aoHsiML
+2M@?1mNR:lJ`KZol'\_hd#5P=9S^)]:'i2aWBV*4+aH)\).#umq\V'K;`[9sq0J@*9liDNBK@eO8L5WAdR4]fg#>n;p_)mLQ]BWI,:IR+5g8Q9!Y4LX"
+".C]0aZ!pcfI\^=No&R!?0!+)\rd<0OA[$f$Lg0$-,anPclQB;?p,EH'Cf%qpZI3&U*7fCfp:KG"CU-4q=UIP=/\MEWqT/55:)ko;,6l`."o<6CY8mJL
+V9-W,YW6rW"JLGt+2DWnSJXLQ<l^eRZ6DXt7#]mV[olCK]H<]n5>,$(B,$2N9N*cA6<g@S-h6!-0KpKnE)H,ahtPIPSX-YpKRHDd[DnOV!kWQ:9rPAG=
+Ba*aOhT1QOQ`q"b'>^Q1N\JlL*$c./m"G>u\4(rK6&4;MSg>`Y4m3)-VZ*-b+YWcL;N:qmlgem]=mo6iJMPZesKK0oX___QcO&cFqQA;]<p[8a1W_OW^
++Mm.:K7,:%G!#4@E29A'N[":#V6Ik&r(CGGV/3'@6>)i5B`/b:*d%K\)OqS$[0+^Y(J3$HMo'@_qLDHi;F0k0NU(^Jml7h@m0E!5A]La,^@`;(:e:_`^
+\ek<PI(DhGq+,S>aTo[WoB.pD1A[5MSSb<j0t]mYD91:*6V#iS;oq*?[Am?"l`;LhQPN/lcKd]/_PXgRqAR8BhD;;:5^F7<nSM`GV[e)F((4E@9697(@
+4sr.,$20sSJXCA^daeqB9PN.hWCQ/8ulZ<fYc.ICMT/tYZ%K;5\S)P9T9kq(%"+MA*fBa$03'D97$AgUGMd4==*!(JSN#B=A3@DnZUSR'hTV\b:IU(G*
+n;8j%g?o&-rMNO]Y%%9-forGOWLjr[s\Rc5.Z33ge6*/5(GU_.57IY3.W]^ug(^5sTS`rH".K:]'YFpik%kdT<bcJU(L2JX6&?W?U+p>QASam8I]\a.j
+_P;#Ocgl4[boDPN**C`\75TgDD$5"0\>iL84SLX0<I^.J@RgS6R2e$=_#s8(g<bJQ8Wr2:9XXS___gXl3paaA[&OeF57)8]$\*iXaLq/ko&drlH?$L*q
+3i^.K5"0<H<!@h=U(CS\s"-LYGO-ZP>3IO-m$qUKgSPCZ1_MtfGR&oEm(5ShhV,7=05-9Pi9-00XnYK3H7bN-5/TA=A)duQb6G4Ehhf%mja/,pc%LSOd
+.YO<F$AY?2PDSOq>`u':EdW)IaE:2JCO!B2IRpTY"8'r48Wq2;%]JaWZ\bkilBKo"<?e.=`'RV+GT]D"l6V<8@_2Y?WNs./LY_LUXuu*W`'`dt[e&03q
+r!e%K?!NBFuDDZOMRLj>\Tbq_X9Z*Dmb=X.lb$am<2\UUcWt+7<>0j[Y02TrEOV#Y-R:kV:49H0;J>bc:U]ker#9JU-n#,4[bUUK@pRt?<Y[4T9N*g4@
+$AcR`qR>:4$St#*Vh_>!N8\_Nl5[`,[b92c!=T5P;*n@BFJ=lS%B;Re0[P]b%"3=)p!"q+"2%"C:jSGlYkR?OoEE^eNm?$jcq]_C=QZ+!ClZB%NE>K\)
+?W9?de(<KDS3gY2Q0[]3JBMn@N`H*kJTeC>[-Np;e\R;=@I;VZl"A3o*\c/.93$:'1_dT?)_W!C<#CcO\s_U$fdk$(q31.nV3n%,F'[$0hJEb'=UZlPO
+GrpADqcAK'8>?"b,Pl&NQ%Ai9_hVjsf:nKbeh*f?'\:&#dLM;A!G;d0&3[=Hk6$Pq!G^a:84esm6h\if9&%Cf['WYCS_8]X'=jig:3Dmq$c>"Vc.W7mc
+`J$dPbTCD>JX2P[Mj)8GkrC.(dJAu7,gqiCLYPliRJZnD&4%2!=jJ-=<?k"D:(nD.@Fus+368rX,R&J5>%Am<)o6jPg*OCHB]mrm%.IOO2./IP_b'tdR
+/Gb.%,h/m+ie\TP'$%7MWTO&550;o7a`DT%]Rf+]WODjp@VG#dMXg>H9JP622lgbQ,]:m;\WDu;99IZ9[p<]o;QP*=aU8>I92#e'T+KP!T/)aJ"Ps4e8
+iPiA6ou#WB3eMePi84Uo\WJQ%7!H8Y(HXN\HSkrcN'+XPdX+(I"b_@;C*L#:Vs$9ghs3W`i-0l0>q;%=>NWH3Z0W&*4CT18/H/;J+,i.9[sLe!E)!R#/
+PRf3kh*"q7i:7\f7,.i%C<.2(;$)UR]*ipE]2%V`tKK(%?9/50>qP!`Ml,6^dtf`G%Q$*h5J')JA:1;C%g&j7_`,QgB0%)ekL]lOd*&\?Ds09)Vd$reP
+MgSpPVH!75X@pMB"eT!DXdi&5YcW&es%U/]iGa1o(k4)2i7I%p6&esiW/VA86h=!h$21D^a<Yj,ASJmHX[a`66]p(.QSILBnh+c(aU(m&'8+!k6r&4-&
+p<J]e]XQmag/7C.G>W`Sh(eaPNfh%1X,)h\,#TV(Hh`N/8A?'!\N40&i.\B3Udoh)$1.WI]fq/PqX,3hb^^[V_VY3&`b`00ZjS'CM:0Me`XjBbd<.E]V
+)#6lq$BT4$=JB%?A*A*n0F%rV9PKK4p%hH@NZUb7@uX%40.c%gm-s9WDIl-Ok2_/ZpI]eRc4(JfR1t4P:(X#+q<9[eZ<Xg*AG1l%+((Fo=]Oh8QH83I'
+Zpnb+Xs6jjb):(caEP"BQS_*:Nkc*P\6W4dhnm=L_sl^I.nu#q;PKH[i<GVdioq7A/7fFZbP_P7\tE53u,Gc1seP;a!OFP8B<Cd^7eU,4%Fga/@!`>5\
+m&)%gTZBY@[1/\X+)7nL1F"IA3[k]nnT^6dH%r^NbmfMdZq3[;9?8=Y%PIUF0C&WXfL>.rAYD"<V!QbIGaR[T>0Ck0<VnoX51>un9D5G6EX;e.LbRetj
+o>-]Q0([jX^]Qpj<Z[#*<W5->7V*-<$K$?FC#X+s!)43i2\m[!G*Oq*>2]^J&=XmUd4o9TDg<1eeiT&(>i!sO#=O8aW$81?'1YCH7<[i-+LonhLQLC,^
+GA38sSeXokMsj^uA_30S?+9-(RAqaB6%#q@W[]"!gUl!%XIB?9ZF"JqpQP`G-,c!cQ(?CW3<,c@S+Zm1g$S\-1l+aZU1f1,/$`3%R;TRbO>Y'!Wp#7r,
+"kNBM1Fg]k[pbNkVd,I>#9F.:TPR$<gd'V6cnFJ-u]GhE=Ud4AkllJX@6\>eL\;\1K>T]k0outo(KI\8%B]i%G;b=V7o\#FXW:4Uo0dNb'&)IEXs9Z!7
+02/WKGkYQI8QS@1KBt85EA?;mc$DF,9RL)4gu!P*A_&8.(L(h:de(iXVM^Qcj)Y1f@\Nde0I`]D2&&K^,pN_*m6HUe/-60H+8\MHh]"!$Ff>Ka7tMUYR
+;!bGE^LB8OcG*S.(PojWllPcD0.!`m]\X"4S"X-M67fh8$eZg\Xnf%oXP`akHrX$t:=fm;,/[?7%DbW7ptS(NT^,-,]V7b8F9&Q:0a8PBci>=AZp,OZG
+oJ99gfSc80klP1-$,o;[g&[<&#"u?2u3m(+>V)<Gns*R57^n\=W`qFBcjem0a/tgU"K5I.0I3cXf2Vj@n;B2I7AcrsR)I(a*d9L$.>nV#0(Q0T2n,W2h
+nLd<@UmT^oWZi=G6(,OE8=L6JE.g6^cY*D-@]IB!Q0PZS)Qtk+A@9Jr&63%bT@'#C0@IEG>f.K?WX7\\m$+Zej7CqV.\CsWW3ch4ab1HpS<C9tN7pO>g
+!Go6*RohOLUYoTVHQbs,'+o=+fO@=C$F7/oNNDH[I]h^26E1XH7VGJ3DEG[o]?d`O'!_t+M$)5rUMd^W_+i8cl*aEQ'AA%KC$Kb)8-8M0nl_Bpd+[n2T
+dk5+]6$akrACIoBG1"l,J:l]jKWJYU-<ahi1jr6$.=s%9`>@cjj%[Z8WWtXR<$j<1L%UWS@1Q<C@6d\NC<8StMG7,0r`_KAp6PS[>6P25.eK>9V%N1Fp
+JqGh*HY.EWYD7.@;#g0mRY:MZQYE*pZo;L$813SiXmMgb8@OAs$AT=P-TNOJ''ThhB7O3ieSc0R,fp(Y8L&#WSP]Bm"SA>1a_X2:T3>"X*T_*YPhGdHm
+=4qq\4E\bakdWdf"h'TdOX,MYrA+549XL0r*Hr-4Lk'ROj,NhV!Et<Oi6G+.q'/n^7E?enFO/VEC\_kNs>on4X+RB"$I^d<5N>0<$/D0<DKDDfKK,e"l
+^d?$SP?_"Fh,LfCZnnS.4t*gP1A@d%6"HfWKnGBPWtt4AAM>?4_!Ec?.f7"&UhFno(KBh?&]O&>g1DeQ`DK>NA<TL`f\ppl2+.nS]V%TEpn%OrG&NI4P
+?iq8Sc8po8YeCL$h8k!^Dh'BIan<c:B3SF?pNpQZT,$d>?7Vp*9`S\P<heY#WZiP;'3(54a$0UG)gXtF0L38EC"WP0Q<rt%1gau6X[0>fSYK<k,9"sB\
+&Cf01_gL!_bMbq(K$HoO^K"j'l=?*B$R#B!j-S4QC@]%K+;7oDtmR[3ngP-.$oAFi::T-'.=ir]YdO1(OT!#Y.tfI$>B.B"(lL@*>)5E]FBE];pAV6ql
+Wb(^esk28Tl[VF,-m"p5<WaDsqld]=(f\R1%M8=mtS,TUqLbdaSG+Z'2$)*EjZ@C*#n94SR*E89/9@!f/KO4PV^@cBEL"l/?<C9XCo^3kBUQN$mEc&:&
+HgG[3"W4A!!Y64c$G%'O]daf[Ud>m?PhIY@a.;SN0A!!B,SQ*m?[;nd2>TX\QI'(eK7=FX#O7ap-!IqeO[(c-7424=$$k-r`@d8Nk1@2+U'KUZ"H-E(3
+5\M>09%6I*kN6f?J7*UqeuQ8ZlF.0]&sgjA6Or-Sc!":RL5KkGQ#,f[og(VQa$*+[IrW)P;r&)ZFF2*lk,Xcu8JHGo8LB%gUT=(S?,B.Z7_IphhgGCqP
+Ab94&]]Bc3gaGhA_`L%gmTb`W#?he@_VFFD&5Y&".3*>5c7@7FQ<1Q]Z1SN1p'\aX#+0E@G%2U;WsOVN_0be\u)"?lm0"&7=dqRotc#uPq=6Og41GK42
+54[ZSno[CGpuMa#kiEeO%YIc#2-QM*q(ld*R?i7KRk8M]#,Zd/NT(%t(;!7<W0,X!SX%o`,^+82sZRl;":WdVEfb9dXPQkls#2`^D^5$bI>*%YrQHW1*
++DUit^-/C[\6=Xo]A4mQ9o^d2@)D:)WPcHp9(lkP%_F?r=!$&u4tI"$qp\JqmAL+J]0jLAPP`6hd.?>_?':V&*,?HQnk>,;;[PpH+Q%a+f4:XuqPl3#3
+HeXKmAZglL>BeF]*Z#j5c4sOF5Vhn;+"n88Hl6Bt=nQcr4_uT5;a>'X;(XHn(#qDc$Z_K(]lkqG)4-ck\8uL^NhI]VYUOc?6=V1\]@&PS<_:B41%B2'a
+MB-N:8$nUr>#9P[-&4([^9WtOi?;9*AC3MDV5q/^k?c!Ma\4;_7nGA"q;p-62RENt\3j=[<mptr8%YQNah]aDN%X`;&pc6L(OlWaY.aigs0B,hgY6YT^
+]*ZU]h<\:G/)bCJ1&h\:JC*#SoqgDmJb^EpF`#TmjRS?9&g''VeS_X_6n;/SbNi[N)\=0GE>OCJDoO:/aUG#OoA:Zo9if8/k3`mQFMd4c!ueqQ7VbY?Z
+[a3(]5d]"dAnagIXFBEs#0`[/iB@!I,f&.#_-BAN<&F<XoKe0WaL?TNuZ)-gaY3gnVq@;fe\e(DDXr<<B\]]ZL8BMJtQJ2ck@YL"8#<0%KQ)(gX*'Mm1
+Y+FIoSX>)#f!RfF1lZ78g,<24cM0P1V07&YbT/40LP::[I%>_p3S&=O:r'*ic/Nt45,bN\q63;&N:ih!eucc4\-72:\cYJsaDP*7GVluqM[jMQ&IcGtA
+j*F<*3LN,7@;jL1XZs\o3c$X-g-[4d?>q5YNV@JG<j35DmOYT@2UB=63de<7Tfc1OtE:@PMgO@d*2(_;VW7Cj$gc:=YX_nu")X5AuZh3>!oYoeR_4.4O
+B.%Um'n?#Da.nuVOh;[o$_Kk\$K.,76U(E`ARrjVMp<4UB@$4,<>`gE-n6+o),G$&BN(p8!:=;Ws%>9!Xpk,T#ful+$J<L4J]7mBhH=,1BF8?3[B6bK@
+)o_8f2a6IEaVPsC['Gj@#M1)L%Bo/pf_29kmA>0V<Hc^XE97Blk\>k-6;1jJ?3D-l=3s$E[$m=NDO9s;El6RnQVVX%\O/NR_E)pReC14e3Fbj$g^MO^"
+%H/=?+/C]qX^WLp!0`P`+MF/3rCJOk>`$jOpu4JWZ"X2pektN,l1[2'<.G(bncXpsH\j0!iL8%d5mfd8LH,=%#\S.Ub_rJp`HS!HePZ_L?^eH;UVeh,U
+t4Ed2sI@4.<6?2I!&6.tOc>j5^q8j[9IA1B512aC=EZUX\_Z2*0e3jA,k\,X@n:GQBlOk9F.Q%>'#\lK+i>NaW56@Op.o*Y-;Y&-E_4/u[c,b0BI>iF+
+\oX,]d?P`X-V6qCV+nm@bS3o(j?6$Oo4(VYBgo:u?O0fdSeS)<>m=T@7*OA%g2cT+>q"."f9I`TeULf9K3qm$#<bo"'Y#$0^-#&JkI7U7Ec(t5\@AfN\
+"<7/QD#H54(;#e0O%!u,fX5$t't]'Qn>+&+GSmJaB)C1Xec/Ig@s(S9WF2m9=%ZNH"[_LV!iJL.\pnHtG1M78T_.A]\4RPS*[E&$(O`d,\k(H\4ABrtP
+;H:\^UgAmr<lXBmF=Wd=TSr<-ZiME*mIW?,E^tKjqVEtAqa#^j\B^Ul:=s91B5-X>(N)ohJd?h3["d@4c#A=0t0n;O$T$o>Q]EPh"U>.e/oO:b:"V*dr
+G)1[[p7mW7;>GO=Al9\M]nr9m>;.N?X*<S#XoarW7d@rZKYX`"2\H-!-]M(H>h>6\KjI7nKa#,C;[Gd>=<X:Kd7r>J.B?lc`qth2nP>3uh-^o4)Pu0+N
+JUr:]6q8<#N.5&%rjG:Y>0FXV!_h`#AZn!L0Dq^MW^A[K0CqQG5-9URAB5!qX-@VjO/s'^9lR]2sq2?]ki4g$JL5&"X3:IEZ5fip6<XuW?%&*Qh[pj['
+0*s$4\U!nIe/C3o!/+^56GrH9f4n$67#0LW5Blk4-]SkXQ3q@VDKcK_A9E<KCNl[=uZf.XgR]e8;q4_>n)nJJ'mT<jUX.ln-(n)S&1Do@4M0:^?46k3K
+Se1!@3+=GYGCu(8fU5OU.7PRS2?YM7ifnDH&j,Hqa#bYXah>Zu&IWO?%CK<oRL>Y[UgN+Qr76u@InoO[aH,\<1D,Tk_Wu/#C>*Obl;V9P$dH(DBT`i?2
+F=lIJ/HB1W7T\/]p??$PcBT<'HQgS&QgnaR[8I?D^*W*d)$a*Ft3(@"IpO)]m>/(9;KRAcKj,L#lh7J3SbESN-!68d+H+FIQuJ9:W`!ZnReIM1cD@`=>
+'&I5NFm)6[<`Q>aBLGCsF=(mOR*9$LQB@MCAT3bSZ`PGjo+3AV:PO1:?6%*#^1*o/7]T%<L!1T4Hb.%';Xj/X,d/<\:9Wjir10)joO*!@Rd<0IFDUn*Z
+COpO)_<-qZP365pe!f;FXEnfkpX?/OB-Rs&rClrm#0<L)3fBAh^(<P^loE2ObU:(;B>O`IacE4FBG7nn^3hAnrKITP<Ge@D<7f[+<HUCZq\VK/)5\>j@
+]X-7fImV"2kWn3OP)0$EOm;tQB\h_,H(p.(>h&IPc,[Wu9'?aM]VY&R?7-hsfl(bIQj/4O97oh3hR^gJ[aM1pdqP:S'XK17YEc4)0i$cTjpgdea`n5]?
+_qZ(o=WO@@\59bHDMVE@&Q2P%Hi)]JrRFtF^AdhqmVf_pI/E<?qq\H`Zkgh\G5nK>POEhp]t<BSn*Uhf]=>W4NS'q+kLs!=hHS6mGSr%'21t,$of\@>@
+tQ49E^@W#74g4"7C(/$pk0?lhY<f0R!@:mP'<;r9sLGFo^OSR09@gWZC+WXHHr=L]_@Y]"'Us%Db9?#Q+[I>J7Rl`1!kq)QuY7#bf=;7Q9N4-hW<5Ni\
+JjaHU_LM.-bU)<*ml5n(%lis8:/s?;hJ[8RdJ6G#?r2\-hLa0h"\LhE\;RpY;@^C6OXg_/rA?2'^aO='\<:cfrHJJQ/XAp9YEkV_G[tg(!U"j,;bR6RQ
+1,:8d]+=V-,%c2bh".%9>&NW;"?mK6tl#5BYsJZ\2c=)Z:K>%0+$1j*Jf159>@EDk,86A[ffmHmD)GLZ$\!MCp#BpL>1LEJD,8#O_mq94AtUqNLRP*R7
+h!Jj3jlO%m[En[256$9b9F]*5b3P$90*6BFa95Z"L]K,&&mM%$j0@kF%%/iYiOegV%@&>:7mJ[Tj&cQhCntf]MNo_L'#9c.#SBX3S+L"g/Ga3>tb[TqR
+2"X>.7E$`-JPp&geUI0,2XK1,!j6\%iLZZX,Y^K46Y#L(J\J6_=u!q4JS5)6/O8-2Fl@=FLMa`Wed^(=L9T]LT[\baS_/n4iFX34Fp"jIhUo./b9Yu:@
+Q`2.V:G!U_p>=(MUH\Ck#L'gr;GR7(gZ+P_*W&#nQ[e=js]IuX`*P6Z8rr'eY$L[](R^c^pR^7flU5\/^Kp^TI0)jk7*b#X["Xbc7_V%dp6B?m;]Of69
+Z:PG^&8q]hQ])SM?1$U$fT/mD-l6EdD`KIP;ciFt.ZAku]*`g^U^_;3CTFr\(Z[,5"c$b>msgXkQn,85Db@1WjR7+'aSO2B)l?6?UdqN`7tW4&,<0[O,
+&diegW8HAH<=e=rO:(p-$Wq'`ET5%eYu3F0)lO)IB%A`(\2g%%gC&F2&!fA6l]1DubJD2b]-@*bT*#Im^6=);_+c<ukWUI#B81#3:cS,&X2r[=Yae5^/
+3pf&1i3og`PM8g#-;-Apj/<jIk>DZ0f*Wu_tV'LO31j1?1ULL#YLGlBTZLtTb;jT6Pf30.4Th-Fu.5rkCCDWVSR\$9XCq@30aVj)`V_F*cZ!*Z]EJe1+
+HOeK/SRKi2.[?_TbG5t<8<ooH`?bEWK'#0YI=Ch*Ue9BALNiO420lPq1o%pA!WW]J`q^*(Z$F_LVZt(I@?;=h@jKeo&iPOIfSsjhLm9I?"DRU/Y$2g"8
+^lRu0@n4G<)Lam$0dXl!c@R/>EKRVB)Be1G%qsjh"KOP[IO?-&T&1o<UZ`FU[%`a,#`.6Xu9Wc9l,T&Xh%oL68bP1jI5E<ZO@\(TuRQr#7Z^+Fb.I4h;
+K,u=;U%M`1&_3(gaXu%j[n03n:AP,D,o@LtE@Ue)C04<AC_PKe6uni''--KX2V'gm>3$8XCd4+pr0:)3ddW8rce<8B4jf>3:anHs*8/AX3L*I5.o-!8F
+M92><.'+`qTqX7Ne`k!G?R#ToFQqlh>,!sih4DOgab0"VXb\_a`109$SPc'nicT8[B_.11%GUK'_FMg<^fF^$-^em=?CEY2&eaIi@c_/GP;U@OfS\t/L
+fM8Cm=l><.6S3B/$q0bXGi4[-PI6B*TjntuHBQ<V=At#H#E=hj(rBZK*fZrZTe[/T9dE05hmuNK)s!7P]0@6hXs"jTEWDZ^`%&B/S6L8C#'1NgM^.oC1
+a=qG[DSW'<*W2H,nGM42P959J\ll**D(.2&4FVjuM69H8rV?8Y_rR:^7jjfI^/!Bff=<bTcGRgV_COL=A.n,D9jp_Hnk_#jj&"VVmpj!/0X</eLAXkiF
+$(fI)KGBq?MuFm7BXB:/",B_GM=FT<o[GScNI^"6T_p0Xlsr]q)58YCWG1-)7fu93k!NcN9>2)_M5DO5b(m\:>(]ZgWseFLLktfNZ2d\/&Yc`]$q?C$T
+&!eU`OOpE0OVNUU;T&(XJn>VDXo&"6[o!K<8'Mr$fW5b,ru;GL435L(5qU,nS23GJ.p$f./N',L$ma8bITYWiDhS=Xlj7PN3P'N*^GuR`cnAX'!RY"b1
+i`16d^`E]?^0k3o<tH;E+(imIqJ?e:p3nld."*'kK,cfR1:Fu4%IUGD9)1H&3?%1H!H"]2ooKfVm]A:<1Z&tc;9:+"P]7.**2Y8EI:d30ET?l'A\gt=I
+=H6tn(Q;jhsXGR\<)\OoJ)oWMJUa/+*WR=sB'`(a&g0V)BOJD0>+JCb#eQQN^U=,hV<h:Q:S+uZ2k1;%$TCGaejYZe5iUHjA?1+X`>RTrhM-ZF#^10&M
+Q"uAB&j)?b;1V1Ss.M2!`CVH_52C7MY11n\bdU;(c.sZsK+M*?Va_J8Gg"B$=MP&.MBPGmdfFH(-.%Zs`]Z\SUZGs-LsPi8DiAOD)h(iJ)m/7Di"K_3b
+_P0&<Q%@%LY_-l8#Y'3r`@ahXWV-FJ6C/Thc7*Ud#D?cYL27K&9p:pCI9DS*g04B_?!uG)E?lHl&rY"K"jp11"GiR?7*E*46<$pXH%-D6!M^JjO77)P:
+QcjBXgX4`r>/Vq(D?EUmkM<L/#gM.+rD?n$53$f!S0)ZqXX-lI#o\RRdpUaXGq*H*\KIXE[S6A7(XAi23O)&uBN8j6ET8:@ssDOB.bIXBEqA-"p][*kZ
+7>?ce1'c$>":Q/^YfK9E*rjX[Tq\6MH8Ma=YWLC,t-0N0ejI!E-)2@$@fM;e[nL">k3p<XSY>bX\ffN(-/paq!!gZ^OB]B:u\J>MS7)P9/mQT_riONl?
+r-M"LTQWmbGY!Rht:%T&fo/RLnp5i]Zei+?)_(mb,T^clq8qLq<pf4'kY8-!CpCcc,gX3-E"pmc_$TIWO)L[F6eAu3pY*-,&%tgeSd$490Uu%j!NR4tQ
+\K=g^&iF!r[%K[@/8153V3&=!UD_<pRRHCnVKYM"=NC<mIf.>`h>Z85`%Jn<hq%45O7M/qDXeFnZNHf)><u`@X=NK>,._ZN%kjA`6h+CrE<)`-p9_kLG
+N4QWnqNdPaWmFqfi\W=$ApW.I\U]X&ki7mVaf(WH%:sZ)aKgRf,-j+F3=4r]3MMV%q].V@gD,K'__2Al;j&sT[MN,*\J3VH+*?f21n5^4iAaY\)(]*lq
+F2$V:=:h_O@PnDHfngjCq_enq%E<L.J?/_t,"XU_gdV[l(H!.PH6gB(&Z?[NU*C;#do&HWfmT_k(uh@buiCs,ReB[N]#W9"BJr[o'=(HFUP4RD6q^Z3N
+,4>o&JHm"WOhiTtaHb$TsrlVur;Z.Ja,obpBY"Yd82q737kMUK%g3_0*ijABhX2V:qKo'[fTp"]tTPod;211s/,qct5KpMfj*<6_lm4D8soC;2M[Bh&j
+Z%p)+_WXHFm?^0GMHqs0lb'9>VE0aI0R+G6c)9be'rFp8*./t[6b].^T6m2%@0RUD>d9951N3&c6odD?"@i(/?aq7kDPT\e,]5(H[B@M</$P-mnN_dX6
+'",mpr@(U;9$#n):hWl-`qcc'8F24nOK,_!E>@SDScV\rbe`$>W/-%XJidWUK$L/_eJ?^uUFDdj\'Z>i8;drb->(Y826+9ngU1=&dmJ^E?i&q-3ZW;q-
+a/@hpRP;"%g4"EE#P)jneq'\+1k6mG>QJXjh5Dl#$/d3R)pXt8%a\D8=4.n0=;:5Rt:#3b0.I7,%3/_H$1%YI%gj;Q#.S"Y2-^Y:[&MYq!C^mF>[;58$
+M3#NUa3GN`s>a"B^]K#V9m?+KLGbFpptWFkds^ReacqkdfL6>bL==QBmmec92g@Q`*S%'Ye5pPKfm?FB9fhCdP?TAm=%=`L!fqAPb+hdubVH&fpKHUYU
+c[F_alVD-!Jn8OTf;H7\FAF-*sK^]=n4NY8qKd1J$<EgjtILZ#>d%K2!5#+gIt/Vd*q\OA`AX3iC8B%(C@--OH;Z:Y%V*k?te#QjA"3MDnRkV@<rPHrn
+8ANYcgS<9)loMEflaGoY5-K>6$%Fqc"NunZ"[^#lZ)Ruie.J;no+g]`X7Sg3jCYE=E]>N?1]j\OO,tc$91BBb/@*s8YDY\V12Cok=W8nV@@REIDltNo-
+\Q^dTAIHq&Y?$a\%Y%H9'6KJG^#,%DeilG1ao:u`X<+@pO:-`p*\PJSP+f\Wi*O%aKm_f[W`d,M'c\"g#&apjq(,E`j!jCV]D4lM.dr1fe'9+r-f[pEe
+t:]$ICkNlT^Vn2BRu?=iHWQUX37mC!lJs&ak\nY7O?qr/>fnr$n$"g4<V3K"-VS[ck[Fk1%+DZ#mCc'laUV>8mc0u.Q0N6+HBQpZE45qRgFKd\Ui9?/]
+je/FR!%$N3au,Wt4HI`hjc?WpO"j%MF"8E>OiQ4"JSAB%b.g]CF#*AQrA-MrA5Z\W4B@()"_IdFMT#aV]mU*t8V0bai76Q;,H!HCHXsbJh+QD`/TCGsG
+ZM!`5gY'OVR["&Y/,rVWS22i0a;Y5IL]UU/Hr&&g[)iQb=k76YSDZsmsE%rMX=$PR:*O1<kLq5`qMb0eReXQ%K,D\`aVK+;CaNVe\*WM>DZ;@9e='aKk
+2=K:GDi]d(b7"5Df[#K:3AY9?=mDR.IT6mY'_K&.%?c=)WX1DI%%sfFTZ#B!U[kDsEeZLZ">3#hlqqUWK_T;;,`qaCEQo'm;EF<:G:3$a5[sh%k0OjG;
+6B(Uhh\KDlW3>bo?c[K.<;+aPr'<LoNNk_Ql7Xf<*ftD$5Hs+F#f-UQELd84hTH\')[BsIPAR_[1>hM+Uq`R^^2:G@&?Fo9aT*Y;-'FQ7J&003SX!Gud
+tPk4$+g\6THfG6O*t.D61aIVrkYYP#IR)2(8jA*Q^J>>BmfA=)kHH?)@\8u+jOT^$Oo"O;>Jh$WW`^JI$QmjT<^mgIQOWH<g^mNrY?FDWldY=CO`)ljd
+Q*O!b_$UoSd$n.TrmDjQ*_@&)-+6^?Sa=B.Fu+FOK_c-1gP.7dX`iL/@MIFd97TUcCeYYaj/FO-KQ20A<`&lr@jhHDUM@`6pd4WN#h!OaUpTH4I*5bBK
+cJS>_O#C:X&HK</Jc:bmaZg>sfWQ%7VC0H\EKG/&U9;_n/NX^A,omf$:nphOF:f"`OFNAXU6)8EW=i/oTg9I5dWr%i6aO_-8h5qZELY[_TR0j*qYhm/t
+,fO6<@<m.Id!*o7*%Op'jnd](7>\:=iX`k-$!):M!!C-B\OoP!M<`__heff>X4@V01h*B;n&*:a^Whsqj4$kW[hPRHs^?O9tL^s@&DjABi<S-4Fr^&pt
+?.W@+4[?3Q@!m)O:u$jUY$F1re*T\n)tD=s0k(dm!`d<4h=^e4kuQCC"REu/.X<7?pZ=>.,0H$irba,IcisFY>EPkZC[ClAD%8&^bPL'B70)L?hpRhce
+9cU$Zc$SVh%83Y79XYbR^pS]YS3GWVcE(seG.4fGl'h".jP,6H0(`CpV2]8$#RW;gU(`l5KY0ffN=oZT#jUm]cu3<='4502l8<&'[%kZC4k_sZkWEVI@
+D@OCh9uK>Amq&e3p>;<4-7Ok93U'TcLV95Q(h/(cK?6g4V+*.sN"3=K0m"TgS?7"h>eslRY[EIl)h(V+VjnU7_Tu.Yo:L`+5d'0Rh,S\h:,unM4IT^<^
+8>d`e09K'lPt[R/ZegYN_--C:Tn*S=@MHLoc;d>=#=+l.j<ic;lWm9ZdcPu($86%'hh-54Lq@Y5eVHZnjH[?E@)<QGX:8Zp;]A^X6Q/g/h%O&MLLEBb7
+oG'd56e83%9LN_YD#EfGfDZ_eRqNb]Mlpa@+aCYJcJr^PiiE!fGID3(#@t?II[3=u/6[QH\Vp82V'ON>![>&L,Q1=X&AmMBiUArAu*DBG'#:J7f'Y+\4
+.5``B.Q/%]V5HX&3@;?NhVQAlUZHpclABqC;/fJ+gf8AGj`jCrb/GB6;p'g^##A6&mC;UL^;srJM_"<fVBYss*bq?[\/[H!N9o]*]n2]jF;(CP7hc@kD
+A6I$$tne_C5l),8@ueJbWUgdU'HFFP[)6W#e/a$X6!jiZ=f_\P?4Zc%hDLjG!/=pCOga1@s`aj_=Q-noZ\J.8g3aYd*Js=I/ih9s8;fW2m#A*JogDVGn
+GEG#N'$#d2PVSfFFD._f%_k5OCUY]Z>uh#_%/oU[?O7OWGO@Vf,pBWlM]c)!lsm3W/cg^O,AZ5)/7`GN\/`kND^C[)G$hE`r`/^JBI\DuP1SI2E"rQl_
+lqa)>>`JFZFg$msg`?U<IPc1,ClI=77:rE/%7h#f0a!T1Q]oA9\%(P[%"Z^SddNUCi5@AS=_^Zk04c[NL`A,d_A/,Dt>?-:][Dl\]L7O]]pQFA=#4%Fi
+LB>r7nf$c(e4[O,-6,1nFQU*G*,5aXg2d:q'nU9'dbOa;W+OuOWme0PYqTZeP<fjl(H_4M"WpJMu]!3Qr<NU.$T\*]B/MNX(,hV7XA-nU^J5M$+VnicU
+%tGqTJABuZJD9Z[i&s,fCJX+P.#01ImlOt^Z*X-YXlK$)D?j[ujd3<l#7d)Y_ZiThaOTn+Dmic?a7!.XLT4ZC$:5d6!ILatZ:@KqUV/;(a=ZE@U7f#->
+\f#'_Q]%I.6(ED"Vr9^(?N1!^gmVb/63,CK9"b9mnKDc`?.JrKI-43p<eU$4eaXC-QrQnT1'TR+*6J)3.FOE"fq/63;OHWl\'%Er#hZ;S&Nig4Aoab>S
+o4Ka.D9),GHsdErb9mqhf@+%fs50>Z/TPCZ=R6`$_BT?bss\Im@_&FY,osR,k""??TQj4Rl))DIc@)k<+^*]'bBjo*MkQY.kqQkO`f_qtELu#V_D@RkA
+^pGr+-_gHiN4`!fQa$;cjT$.d[(+^6'20U_+*l.53%kJ8dMB#3!Pljf]d/u>9G+d80TV)#Ih.80dI!Q'44_rHu;Z_A$"0<i.s2&JV5fM8b+"2nl%"#t0
+89_)/4W'XZE]50fFJ^<sBcC=]`.YK]T"jfUo(YQ*^f_pU-"@2#M[2%2'*aKC!<5<7IeL0HZWM"=iUpcaB8olYmAu+Yua8POJC[q)nNFu0Y@[)%J'Y$<C
+:8/0(g,`7[2;*%d!sR:o/os9Fk&0F6BNFFQlf]aMT*\^'Kfm!B79r=!02a[KoG`;70O6A:;_P(_\"kL%KU(hLh$CT&GE4F)1f15>"LA0fE5hX)GaMGK.
+=JGiZLQ:C$U$0S@7SrE;IlpKmmZk?J]J-2<2S4_CV5&R5h4S\#P!m"2cF]a..fFFG3*5epg1Ci$F[-L="*gbiCd.6!()Y(Xa?^5\XA]7gB8hu7g1$_%>
+u@SN`aup6X)H4cu*#TGM."NUOB8/1TM0tR`a<e`%jh&:,/H!&?+&b/%DG_/1I$KQGP$+l&tYuMJqRIR4UM88q^+-dC1u%\ZDCVNCms2eAMJPNaX0"&D"
+W+^Ge)2"Y/[VYZLltS`,]-Hcgi2<)<G7,`Y%Ijs)!<]$hbKqk#kgEpPkNgFBcka%eRkB_\c45"Y(<SpRfCp"4SNo;Y3-HZmcLKRXoK0NFFEo%+FTp.o8
+W-4Qfe-,)YHs7&'qs*1r_ohk\c,^o:DpMW7De+(Prg"@IJ*\cu=N,gtiV-$tT(T;VC@.if5;[m:We/FNL)f[csWNTD&!4fiQ_mC7_&>PbTdsRHP<?r/&
+-!Q>398uas*>I&RLYOY6Eeq9/OP"-.)pYfH?T_39<U]]@e^Y9HC:q*PXK5A[r-8fhZ.pU)S^rS)p]js\SPQ1"C93Z#e(6(+GDN9A-rCI+,#4FYoW!X/%
+hLeY;XEf4=%*_XiXi_1"lD2_mHUD_X("ib?4sU`QX!"#6%W)&[gn4",?!4!0+<eMA:o\OF$[juPNoHWN#Yr(ZP^u<gAM2:<CpkGE8sN]:$jFj8m]J>fT
+mma.P.Q*@[aE1m$P'IM%[D@74fh/nl5634W#TWRkH6RZ5HKp%!%]Yr&Fk^2UaI1Yhb/%JR93)H"4n3Ii)qaUkU,]YH4\>i'F<-(&pD;5gU-4Z\[OS?EE
+etIF=s:N+*ZjW;BV9`UM5s/,,4DSttu2o[Z`KF]_W\D,t(!.=^FT-0#?(@87sbZQS?*Pp9%_C7NNMOmM$9b;;k3,`-O3AK`Ucd2$!(`(tQur8`lQ^\>=
+r*G)k?*B4d;@I>0dHbYJ;Mbc=9<80YP$;*[D/&:.VQ<CJaY):/\7McfSc-"(_1KE#49U[32<]d!2Dq8uPp<!]<M0.T('3]\m2aCe2.rImnaXC`Ypg'^)
+f!qDq<^G^r1O1GS4mdZRC1FfA22,:pHkeDOI9+NaWe9=!ZBKB'4d+,doTpkiCpOrYHaOirk"F4J,Xm#Q`+V=HkD]m5=_<S.#fea,;6BZ0;,+oe*2h18d
+oRn)FEpG\pj/[=FXKfU(H/^$Zm(`70=@[%5MR+&V$^AOd>1ZZ@Q+PJm8;NgMPh2p@=o6W44:%0`WdeJ$nQ-5QWgZQaj5Srms$QU7?o)S`NXr-kkj$<ms
+L@'k'!;ZcaieT1be;LnB%5)@2K\E58=Vj:'aKF@`7;oSfsp[KchEj/iefs=ET`,Bn(+$/`-YT`^us4jP3[3A]#(P)pUaNlc'ECRB=9Eo`_Pm_slne[FK
+@W_R*'2d(0h<9M6_hcE,<I=O9?3>A$Ps3Ci;>l5",jXt2"d.id]X\28W"OsQiVh'gJY/*e#o$qsB#5`&]k)M24;nI*be4fbSOq/tiV]h;nLL(sG-'ec@
+\@Y;g7Q)Ii#F/kh8*EU%Kckpk#Y(Gb%S'MJ<`eoq-OrUG'TjsEA[4,&f'K$f+15PS\q=4!3Gis5I4Xbd_Umn@^2"7?O*Ec0aU]'3?fNhHo-"QF7nPBOH
+WW',7B/b2Cm8mOXH!,.oGZiif?f\MZU7hXB3$ZRIGfCrVQX*fA_=kX(k8ZOmeS0fi?Ig&[QD,D^h3"QbG<EN.gGVZdfmjdu00o7Y'N[7+d?:M:Y0SFIA
+PB>D."V+BSgN)Efa(DsX5b(69Y7SI"*E8X`.n1DZ8XP*!hdE3m1uDO<@6;.-.EL"C<`&9Ud>i-Qg`FhNZ"f`f@fVeNXZ?=OgfNe&Z5A?rP<`([+l0QOf
+$MPKCu@d4f.F)C4T4UQ$6j!?o7m-:.&S1=.'e'Y`<.#mNJsEl5W=@<[;4&@o0(*`S#DST!nN!lCNLoq#g=<(2#`"D^$9t:a<f0.FaHl:n/ShJh%o-F(O
+K[MJKbO,C0%pbl?GL#7m=.#gUL!BJ?Il#M.J4K")g4.cI<u#]ode3UVbU2QDnVf#35Ag[4\JfDeWk\IFMtUN$u.7K\7,4Nc;]._>aL?qmM>+:-+C%Zn4
+2/"8i(/U(!<nPM`4?Tkf.e.4,dXa;)CK/.g4arFC!/M$X"QSqjEbbLt,QUVDDLE_6@-u'W"W1lj5^:qYcC!tlU$&u,'F_-\Q2QR59hR*h&c#,N).F,Na
+5$^MZp#$FsbRT&i_6.`7?Y7SG2bIiE<<fA&[p=m@_-ApkomVlu\a'oL?>*>EY#o[XU8.Rh^+K]pPdb%9acS.fe@8&3@0faOZG9k\+HAY33QI_)_n!h?/
+^!K0#9iCmU^q4AL&MDARXo$-;"*O<R%N[.R+.kRK2]dnBM7)L%Dm>BD5"U>Z"&mlB$:k$bdTgT\_FcD.U4F.HK=#"nF:Xl-!bEK^^>K[)BRXl]?G#bNB
+;XPCQ'[J%W*/ddrqb3V$DP0H:b/tlk>+`cQ-N$P>G:Fhl6G_e)rZ,HX-"m;(X=5a(UNeg4n.8B1e'>[O6kl'87G:G`?f>q61)b^VX1_g(.,S#=rl6cAL
+O)AsD\=d2)i("&jkI4rg19r=n81"L>B_e./8UWbauM4&]jUC0eOMPP&`;NCTdlX\-'$As-(r;WRghR:4=siG:r"q.pfaA>m_HUuREj84ZR0aUS>HU0rN
+RKit+1m#BgLK\m39n']`TOHh];2;YCQ9bIb,NLt@R:DWpaIAmhW=iM/J01m_I=,:[hd$A>K"n*$q(N2?fBV4N)rUlE=W*J"&Z&R0Mra@g:Qd&k"b&`?J
+HR.?U+)R[hN-.<]DCr**fZ[RD'^]dSA4%O]YHl](29'pClkjg]\H\'W#kq,Z'MQIB$r0(ZeSo9.)NMmDo8[!qZIEK_A*UYPiA+n5K0W[Z=):\/Rr"AT)
+_&(]EclYib9jM?fV_7RZ*7dmR!L,V/i$6T8FpP+;5lH^d7b.X)AkBOQB#t&*/%/;6tpb$.C.E^8f+L\S)$&WUo8u8:NhEFc,"JiW.a"8-P786Q$,02ae
+39b6%(h]gCX'e?jlQ[Td7b7$CLBPHk$9C_:PK6s&M&$6ub;8H^aq]q!rReP<(`#RopQtq98Fk*rWtVa1'%s?p,E>fbht<TeiedYa-l>*:k7nI[%``6P\
+_QL?bXI'hC#1n)@@LVL,5GfA6J0H0U)a2$LDr+1:g/G;[-D\)aj-@HX;Fikq&5m<#Vs4r7KLf?;#m9^P$;OcY^fEkTg`Ls]P<FT<HA`]4=&$DdD5T727
+dRNMOXgS6Rm?2(BPoo>@aZcZ+`^S>Fa&*D=;kZn4BruK?*[**PZXTeDX_olm:3Rin]',sHZMr2EL@t%@$Ts*6t!7g520R%!cTUOcW3OP](U1q/T_IX"E
+D<.e.AL@ADX\RA'2s(++Q<i(El)A@,gML'pZsnG(FFOa6&#4#4ajt,CUJmCk0#9,<[HRq_[<84R!9.hGf+INR-Djp_^qlT_V@a/P'!JRG*cbocMF\opB
+I\-%)!7VJG3cuj044K_/Bj?8J#ktK_Iq&W9D[YgQa3L13?\C=([Uam3l!q.5jT.a'^@rX@i'.>jH.f1kJ4VXEpGLTVoJ`bYr[%"drEV4!47WMiuY6J?l
+M'eqdTsZO.X0LXY8qi/sEo7A#Sl?]%MNs>N97UQNKmo90R#048>'df!5,NS!2m!J$aT7NRs*e5\2Buh6C*4XWf-<9iS;7^MB/2-*gYi[jeM+#o??m\0:
+ES_e/AbJ5NZI)aZ@^TJ1%JH$Xl^(;?5ISmopD't@XFga]m>W6><T/Rr*_,%_(SA=/E43"b>MO/\-4PhJ[c*1jilF*qrti\5fVr.i1VVo`4gs/T6`F[0H
+sfU)3&=;YQ-\$9j&SF:T&6<(TPUd-L!)eGbp0%m&O3,K44D7M"Q@.fi=VBToAh)ig)]I1^m];8[kL^_QLGp?7,URra787G-Xb%a:';9?q_CiFSMgUk.m
+YiYkgj31,NBUMjc^M-MgeZ=1_@6iB/J6L.3)NN5^KjAJ>.qb+KG$QAZ<r?gnhH;ltd;h+54id4'f?asKB'=RU0!/0u7bV5)#MsL2rS@n-Vhr`@NQ$`dT
+R5^JhuCRF-L^Hr`WR7Mfb90+:`=^N`eRQ-WE@!SCNTlqnX?j/(`1_,&"?I+Ys&5P$A?f-<sb@X54VpVLSZJEQ$$JdeVCZJ5IiFj#OLm^!J"K(<k#)88d
+iSBZ8j,f2L5bpG\8.GD_Y9nEXNu"'P+J9]fYBZ5O::ml]SC#j36bVFtK8#k\HC)WZ[Nne-B<]dIHGc8im\0lJM-QMqdMH8UNG<UUOp&h2lcSn+/\[Onc
+m6*\dFX<WIm\;be$RJp%-pX%-83]kL5NZH5TQ1!-692l=uVJ,UU\S:A&YJH$sF>:FBsa`/oOq^g>?.eE>0Z!:XbIm3JOa7%5"'>4pX0*NHq#iGJWnd`)
+2C,[8^V[k<TRZbChgC!_Momj"Zp.c,/BM_'Apaq5%TrY_83*9jpV1S%h$i?)R3A;S>h,!R3g);a0ghLhsOpb8`o0Y%0]N4Kf51g'tZsFPo2M+,tC#VUO
+8)6ZTDkLT(L-8K:e[B*;9A*3J=!VRQIIIV0Q%Xik9M+Bb[\kO*hI'6>Q/J-F<j8/Ee\[lFM:$+4eJgBB.+rJWj5;8Q%'luI6Nr8IKkk/]oVKPcOdUaAA
+rYX65bu9*DWRb8ICm1if]c;`@SDS;5tT(-Wh^TY^@)S!h*l.+?qejB?ADh/a\JAO!VjjAn&&n\+Lu)8V/cY_;_(q"T::8ZMmC?@qSV9Q-Z9LDK9KB?%Z
+er9#3><bhuC0,J$=.bJ)&"Ept,Mts0l9](kd7J+"?<0]oSP?;SO&r,f=]lr-U@-^BjR]V9Aq;'n,<QrM$'VX'^q`=Jser$S[.a5=(JS5n#W[fh2A!:H2
+)LkTg!k>!PDaVGLH5SQsGo<3:P4anE%!fo)[nSqR_)='2gUWO8:1463[r&iHX!`b".+Jr6C'rX`5-H>*hD(!U3a<W6rEFO$>h1od39YeaJR5DVssV/@s
+HYW3K;'ZHoUBq7c!0Ds2-mP'9PdIOT#f4(^OX%07][I&Gcb7%&dlt4>;;su%GpWte''6#A[r_5:s'q`p_q1oroZAjr#fBb=6RRH_''\OD<RG0c4JB]+-
++`8usZYTig"9]Mll6->#?2g4eUjQA=De&j.1CuT9difGD@<2_hR@;>?&]SS2<p9co*he-N3N0$nQe`RO\pCO8Ylb#!Ch?2Lb/C4=e#o3T8MZS#`U#Dl9
+#9[i%H]^Pk'D<jEOqB[MTY!;_?(0!dOM#H;?g<4a`DDtljKsQ._aB\V]Zt=0MbG<nO#hA>)C)8mZO>3M=C'S8N5AY?P3rh58Sf!S?Be7XBA)V=l_>&FH
+m=b>_t07,k_Y`-8=GD]Dt.g53=nVad3@]YY5G4p+:,oRRh+YqQijp&![fJ49;-k301Ed(XpTa2du5A+di7F$BtZOebNcSOY95[9=1`D&0uScDh^2(9Hu
+c7e&@@t.iQT?0@1S^Wa*gP^1u=+W2t`X0.&0jVi/Ruc)>5F0+rc\O+9PJFH/]PJ-Nm6%V*D?7c].)S_"E+6DE1MLe<Cmb*fntre=ae(<BRbkaNY'7gu\
+42.'s+TV4D5J7Y:7YuJrm\JKWZ61G/PP8-?$Cj8AXCE\W@b3@m$amk9f!=J'&7H3/bkt#_h#%Y:?&Lf[UA-cTp!HO<\P'/t3To]'RR/cpE[Kc4"Us:Qb
+\Y^EOpS:hCSQ+l'$t&b8/,b-+q=XSf]9AY-jU%41U=)3g./DA\%*A.i`$:gbUnIcbhV?p&W_%&s6Y5_(D^#@l9PLX'*_Esm$>'h']&aD;npQ6Js.Q@7C
+[!=&9j(JA5%&<niL^FLFD\[mT<*m"rgdNe$69MRH'T<WB`:E\"-a@Z!Q?Y0QDVcW<aGW>CRi$XnbQ+P0RIqm?eh7;_KhlhS)JM[`qc:6jd*=d^33.o4#
+UGQ??pSPnQI.S/-QB@]O'Y^UG[fC"U-?qD]*I_j!@oYNO-[O?QCK.HiEU'U$38`79#%M^\0>t@OGaJ.m&]@6U%]pGnu@q]j;(/f);FA-t/0P(f'U#\]h
+5>mnj(h),(_/.<5Sm="tiXVG>Q>U>^XMW>T</kRqfr#t#YV/W\SMEB`]6(Xq@0SOb!0cX0KX(j6s&ZqS#Vg]GhGFV>BOX/hKl<p'ZjoX_@/;B>ne/g0=
+8/P#S;LI>F523:pG^0\"oaOHkY6.kr'pDH&H%Wq+W\j>REOKW,IU*t;0&U-&:lpng&1X(OK0/?(=VWM?@`gUm_5/@u3=)4JmDX=&<K;'6)S/5s/Ps3LU
+^T*de_*[fnI"CbgYOC?1[1)H/p>raUXBQf)9qbUHF#:0#0*Xs&%?k[J!F+;*rQ\2PRe"!@,Eh:I8InQEkqtKArZm_*fdhJSXRnp-j5uq=6@EI]6Z5h4Y
+[=ce52m;uhJ@FCd$hip#t%ARXXS.I/f+:fHAAi7[=`"5>2M\LGfUgJd5=jS#8uc)&ZA^m1\1C<:!LPgqAK2Od108%kQ'4V746/D1>2U=rL%#IKm+nYpY
+NZ2GBd-m`q77AZbq-c#f(N[lX/e4gLY_;m#jcA;"I7CfQL[,Ap7ejl9MDH!O7m6Pc&0s$j=i!50>@kMd)*'8\6jfL5uec<.\2=j,E!e)O1\)(:ba(=-s
+/oYQBmE<k@]'I4I6<!CDXn[YF:E]Ecb3K(Es*jHEiKCNW4**!jau?@L9SVo0l$\;d=2FD%0C)&>l]EIAHu!$T,"abQphpm/5g/ECtnZJ3MCe)kIUr`Li
+1R:d9/:\V5W[7T!kPTOsZX>k5^LoKH\KI%/u"D>o[=pb&rg;pCrnj"uP4kHj?-'YCKSrGhUiVNC#?m"Z1g?1!n>hs^0.YuF%h*6h9[>@*QeKm8<k,?1:
+CID$!hUPr/,Z,[#PCr7G*E8]WS;'4,D/(,*;k"adM7-!3mHHl05:B)32KXYZH0Ud/OCUUD%DFU:2\*t]X4]Q*#SlTDX#*)@mFFfnPSS#eMNDH-nGooQY
+i>"Ub_OC3O]#d@U!EK#aJ_*:I-EiZ(qQL/%-1WjUferI)1qHJSfc)B?fS>=_elYa3aidO1m7YQr?d[pcs\o1\J55kHW]hE0qMlG*'l*Jm+2WtNa<t/6g
+b$eXgdop&qebUn5L$kQ:4ZaZ57;ZkhbX_>n:"<m890F<?pIN0o3MKp2T9=da#$4o-GBTMYEn-9$bWlV=MkqIhE&$+;L#0jn1^-fd^*-cU3,>Hq"R;onp
+ZD7%(W]L,)b6$&GFH5^-2=+tKT7XR?;Up3^J?dn[pE+>26tLb4u14YChB9$j*Hm]!/.PB#6)1AJ!JE-1UIpuFF$X]Dof)`td8j.\nXDi2![6OCOfd6T[
+Qf`nOH#p<J3#B2$Lpa+&%pt<>)!sY'nq#W@o\muY#PhHgaA6gX5I[![`1&!pGb=H`h[*VA7P];I'g?V44J`LUOJqLF(Uo2Zd/]!)f8ZWG=9m)F#:)"b_
+7g_Ga<>FV4^Uq"]9^m=qd8^:*ht=D5U`'PpQW'B'K)T;>mUPee3$'pKF3QF?[p.Qom>Q>,QgKuVoMt']d!r5hR&6UsnGG3k8@8TIJ7n/m"^\0dk?CV:2
+D,oT:D43o:BV--$D1`gQ7iX$SW2f.;AI&rFT4dS=%GWfc_j7-/rnMsMH@q$260hn$])e<*&lHL8aAH&Wln%=$RR5&C]m7U#BGb8m`N]8mC0E2]i\*!`f
+l+"g*,4.lq)s[5<>,2@I-ro!hJAJJMP6PTSdHL/]]PJ0/O&j.uOngPRa<K>c)%P(Q>NXqIF^@eGk$u(Z2[dB%"$J(rJK/kQ9/E,@>ga]u55IGWO`4hn>
+Pt/d.eCNUdgAW*Z1Qk$Wet<W2ss?iP'EB`dZKrdXrds,V)8I;4Q19$JMdSIUR*3&A7gWdbPErhqqMZcAsQ)E;\F,+54sXF*G@')[^f[^F@0MKRR^,]Y$
+nlWIYqB/!_Z=\g&S]']H602:M-T1`iT.$pcA?VT#jEn-uG^FN+<)"k\$\A0RnHq-`LH5N?(_hm'25t&70Zu6>Q2hC%3L4%fR#<3]K&;Hl-TLQi'M?RO=
+s'9g6&"9:8^Tj(_=jsVnS`kW5>YQh>fhCO#6rBsWJr+5tC%\kr=BO<AQJmF<a:qHn7Sg(L'.AhB`%"<"H.:b1"':[f&;[K[!UE:r>G_lL2L*YWc>RH[!
+7J!,"AFN&3d05/S:bR5Os_t&'"9C/]93GEV7%<q0Q\#ufr\5J/!.U>1qoaVl3;"si#6+3A1>qGcALCW#WY-Ld(MD'n+SoGmg"2fYOrb3rbLi7$rBi2-s
+C(W2nlJB&&X"lT9;(;basl\Ob$^FB-:jqpu2[?Y$mq*$QKP;f-5<M,?JFQTY(b>P"HN%UlnQ1=/Z;hXp(:TlRfkbqOYG<:h%W8V3Dn7G-+F-nWFm0-_3
+fmN<FMp>!T6V-P)&GWX/8IcG//Dh556Ra5sbo3.9kir$HDRVflb?:%RKbV8j#B<k"utbd]j,alb@^&2tMF[MNT+:RcA4705HSViZMl()Edi2170iaWnZ
+=BAATR+02[L*r,VH@KVr(WSkVAB;XKK<&ob-n&bGUorUbdo9?]f;VC"\]!=ok'*)nsEOf?"R^nPu_sP*NR`mqF>EZdj;,in50\92C]dt4pBi4$cgb,8f
+NWJa2<-5IK)]NRm>IKM3IaCgAJELK0aMk^FhV^`4M6:`PPgb75\X?-R;gW2NJuaeLd2C$Rd+fnG:Ips49Ge0n$5ELfKt>Xa,nnWk/cP;,=O;jI_ZOr^3
+OXLf:`UgOR$m9Y:i3eAEj;V#\/#s8hB8d7!X.+ANk.Y!0EUS$W#=15+TlWl`hS-S=5%]\iM'@1<[h6IIE!<]MmUQ%(L]1.-GK6%o6XR1Ac<Jg42\&rWR
+Yh\4XC(Egddu/3iRZ+"7fthe</BE7@"@F5`LS<L<Lie2Nus]msF,]_YVXE$IrE+O1eM;Ji`+XN'gbsO"..KO)!PTJa/TFEO)[:g.F=0,(W#[Hh'n/_It
+U$Y9.E!6=Lp13!^rm'al(5<3bsr/N<o+:;pZ:1iXnc30CRV7i[gpf;AY0#]9rc5&N]UVD9^u&(>gHSrWEaKSc/#U1KNA3/pYbFc*id+$Y>KOWAQOUglD
+N=8':14pq]L(C1K/-EuME&XeZ`JY?I`>[[cjD)*,<?]9csLUd#Nh]6BcK/NVE1TY$n.$W%gJk6a<Z-:5R;3kPD->9B7)5=^"_Oa-+>)=k5$P2R8:lOL^
+L?DG[]F6*CTOh6,]YlMPGJG%#;)f;-s7!gYU+oD?!LUb#MD/\R.UihJRrh"$916kg.k9!@qoiPQmZXn,Z&$sR>5PP2gML<L,q"9/cp)fn"H)1)QK>H*h
+M2&j2X33^J)mV?*dh+$B1<Ye(bQ'mCCEP:(lkn4?fWBFm\I!'+Hfs."4)Skk%4o@@SVRE@g[@%)Ld`5aj/4j4.ft[krulc7e\"`_qo;u^IR"qRFn3C=K
+m02VPCTL)HeYH/1O1F0?j6"cr7dhiFH>E;gg9:,#*`<8N';b:lZ02J1"8K*c;]o06o:$r=EAY7>rH2"J^WAdS6D,<F.'tP3q]NfbaQ=nl=qd%X"P8Ml6
+p%]P6_s"X&&g[#X@YEjnDUOA/VcW1'1Jri1rT0NO8ei8knUdc.-5Urr)IDi:&h:)5t9bOAVS+n>\d[**'T8/`$t2A6)n9nZ,#M(WrM!#&s^H#uMZ&]Jj
+?R87_2D$c(D!k4&sb7_bdGYj4'Wn2KVAJ^\QgX81.+pS&:O1u\0OXb._Blj7i.R0DN6/o*cjgcK/'\k$fFXXP&q%09S#M+_i@!K3Ms4dAF%BQS\J:_I?
+oLVBuKne5Njqd"t1f:MD2_8aYQ&8^9%;uU3@fP1dR#@:6Jk3gP9)Ock_&E2\pBG:dR]XY_H9GG#l8iTEmOT"If$<HReMQKgO6s9KPCoKVIrp)7-RmWdm
+",0mr:?ZnrsqV;(u-<tSElT6Q^\<Ync#3L&kS@biH9Gb!-5Q&TL(6=e5ER[BXLP7A^LI<p86%IL4T.mE@<9J:Y1jNA+Y&H3jV+e4T]qSeksGe.N]bnYk
+-)"n2Mngoaaf(^3t-Ol:9`oaeKat=1A30-e&@(,d'Ws<%E6>FF4?om!i$;ip2V-Tm3Esi'q+L%mV99iVAu8LR0@n^RQYMhu<Jerp?ohgY`#,^]3])s2X
+$rqHs9rfDkG\J,O;8qs4:D2q$le#=h:O)(2h?4a`TiDl4e`b"$nBDC*Q@0>Gl";V?.q:h4+k6TQ,YMCa]M<Q&=1g9:`ikh=/l`K?"R^407gMKC6IQud[
+P,:gtX_jl"daAIPZSKlOK<Ykj;;TQj#,U4U,KbCYo.\Gd"0t0gI^tY(JRmcj66etQgKn3Z)VdMZd<]?cQj5JhD-&sn=XBJ$D["XUiq13@<pg$:"b!WM<
+eHJ@)Un^"5UtV6tj?T:h=t/E5a&n*Xn>*6r9Kt+fR:`2BA$u48`<*%X((*mr*XmIsD-ZsXDTluPTom&OI"$B2.+R]AdY!bDZSs6b:D;?(*]#8KRO@u@f
+X0Ki`d7BK%b`=[mi,dK'p([;5r:BhCP:b%(#G?V)a!M=*[ET4Fq(R%R;4RrdBQQ^O%'9T$T9^C>/Fp'KgI%5P#?66eUCc>'/kf9ccrW,@7_(^?/jA_*(
+^Z^Q;(9'3=3OhFAgHfZc(u)RRh[H?Vs8X'>(8*.W&Cj:8RHkqWRrHqPg>acZl^di/I8'h2Lrlb/'!6)`t^*l!24'a@;at^oe;H^fpaXCSCkHP42rc=Qc
+5/Z78j>dZZ&$bN,?+E5G2Z>*ZoH5Z43]4Lq:(-rGZO\4"D;,/IL?d8Ee7!J.\u1]b"$IIo?[j)^FR\:i0SCq7c%aS2U2Mn.&h,/"iA\Vr2Bq;eY7[I?q
+ERS?n'838)7H"`J]\1HP5X\G8nfnsPH&PAACDrN9JWc#('EV:#8=5Rt[RI#72GO_5Q]_Cj(hYUTeW206mdK.04X=C=06PGXe!GtO4qeekQ:hH#OCcOh3
+\Wbj1GQ(kqDKdK&^)25$h+hV/_"+c*#fbhV@<hgK[gW,br)sVT^L`49O*f-R$-;lfEQMVLXqBl@OY,I'UeO3lS3+g%m!j[@[6%`A^A-Eg>A;fn1o6dVf
+L%\-Y#c34QDB7-A#>Pt]HtPEUIKqWak2d(RZLGP!,pgPH)<?ELJNtGl.H0rhH`9!^+ZO(95.<sd.igE8>Nn1A'k4$SHcV6]oXY+/=%1u8<(.pTHB).G%
+iN=pNt(PKU+dsXX?_rn<,):7M0&qcJDHu)VJtVgbX3PQr1;i8H^e*J;8l'lqNeIkRDp>b*>rkTk[b+K7$fp/eb2NRX/'on$\5Hq61*gMI$tjA)GeXQZG
+o[c_Oq<7C=6A\`V5_Xu_MZaQHOV<*a57WNW=@7k/ff$5eVk"Bg@OfH(NWe'T(),"`C#D9pg4f'GRn]&,1FpO'$&$BIi,/,#kiPHT"G#l8,X$8BC>)OFc
+&+j.='U/)Lu.=DV$kr,$R#@);8,3O"6Q).CG#,S>k;k9HHhQe9^OQtn**pY;upQtLI]Cj$$rgE1V=Bb,m\?,q9+ec/C)jNTVKaonD)6PVN9h#\&g;FGd
+]KU?=Y^u!dTgeP8m_NMmD'm-1)Oh_)BgBt&GQ48!L$d$!QqG>KpLW+L!:gdCg/,"ICX;T$1p+BRlaa*I_)[cuCr7Lh;$`fedFa,Y5%e7YP>:<(YV+?A`
+O(<m]66hUO62'%aB;,:o8Jmp[R/Ir")Aq+BCa6H-5JSR8":R=jY;R%GfS)\<N,aG",AotOA/0Xr#4h@AiT_r&;<#MRbV23g9CDnX'ajSP;D9;BE'JWA%
+fG'*!i`/?*@)R<CLPN-W.]Qr:^-.=+42LJ4EIa[#giY\&+Q!5=#TsUC.AXK(u2mG"B]5_EY]jA/?46IigW.:E+cW_XBjVYm8,>EW=kfj_BqVjn>$B5Fo
+JOr6l_mrVU?uIJA6jiWo70jTee$V^fCQ/757&i<@G/Ep*=>-h?0jEB!HlrHLQt0E(Z;jKJLVX2nZCn^g&&r:lc&s,.tK)u6slr8#&0E"1X/r>S1>KU(<
+/pEJN";)Z!`nk+<1]C:e@%Xp>>+9ukPVTX,?m=*P[1J24HL^3rR-WK-:55]E-#sB,sAB7c>Z&2i+OdHC4G<r\rT`-,SXk5K>,fH9-p>p^=IGdV%f"Prj
+T&4C7mJW:Li$0`1$U13/I[Xah.BLq&f'"rtcB:&rG_+dHp@n9l*A+PZZu0Mpmg70Bk0jb$7Bn9JGK.(H_MIL0*h]o+%J^nlfMoi,4fW^EcU&Zocf<'u(
+:eHaGoLl[XK9F[BsYH1h,h!<3P()NQf^$0,XkJIl=NN]4jhF5/*]R*B7*@?QZ.pgY?US-Y%s3bgpDnRkVZ+q5SPJ#>5mGAl[u'(K!eE=[>$4[8K.mWLg
++.;W9mj)JES7fn>\E?3^%f@,bl$jNo#co?ZJBbO8W/Lo-F$ZJtK5UrsX@jNr@T!o1eQn_U#]rs!RU;0)#=4qtEPiLjaW9:t7*)Umj9S.H$U#5*%^*Dq9
+"5K'8F%^;b@$$gutM%IE6USR"s>2RqX%^;)kWO&3c',DNU>[LJVEbJWGhnmHaE4B*BdJ#n4$EE`/+/4Y=u@;-a:S'>hooHM,8,@*R3Bp/7*8g34m5Lr#
+,f[3RkrrIh<hVe'''
 	exec(zlib.decompress(base64.a85decode(_SRC_B85)).decode("utf-8"), multiCMD.__dict__)
 
-version = '1.72'
+version = '1.73'
 VERSION = version
 __version__ = version
-COMMIT_DATE = '2026-12-15'
+COMMIT_DATE = '2026-12-25'
 
 # The sbin directories a non-root PATH often omits: smartmontools installs smartctl there (e.g. Debian), yet `--sudo`
 # exists exactly for non-root users who want SMART; and macOS keeps diskutil in /usr/sbin and mount in /sbin, where
@@ -304,6 +323,7 @@ DISKUTIL_PATH = find_command("diskutil") or "diskutil"
 MOUNT_PATH = find_command("mount") or "mount"
 IS_DARWIN = (sys.platform == "darwin")
 MOUNTINFO_PATH = '/proc/self/mountinfo'
+SYS_DEV_BLOCK = '/sys/dev/block'  # a link to its device for each block device, named by its number (major:minor)
 _DEBUG_MODE = False
 LSBLK_PAIR_RE = re.compile(r'(\w+)="([^"]*)"')
 # Output columns that come (at least partly) from the lsblk call on Linux.
@@ -329,8 +349,8 @@ def debug_exc(context, exc):
 		print(f"DEBUG [{context}]: {exc}", file=sys.stderr)
 		traceback.print_exc()
 
-def compile_filter_pattern(filter_patterns):
-	"""Compile CLI filter patterns into one regex.
+def compile_filter_pattern(filter_patterns, status=2):
+	"""Compile CLI filter patterns into one regex. One that is not valid ends the program with status, and says why on stderr.
 
 	>>> p = compile_filter_pattern(['sda', 'nvme'])
 	>>> bool(p.search('sda1'))
@@ -342,7 +362,7 @@ def compile_filter_pattern(filter_patterns):
 		return re.compile('|'.join(filter_patterns))
 	except re.error as e:
 		print(f"Invalid filter pattern: {e}", file=sys.stderr)
-		sys.exit(1)
+		sys.exit(status)
 
 def _decode_proc_path(path):
 	r"""Decode the octal escapes the kernel uses in /proc mount paths
@@ -512,6 +532,9 @@ def get_macos_diskutil_info(timeout=0, unanswered=None):
 			value = parse_bytes_from_diskutil_size(current.get(size_key))
 			if size_bytes is None:
 				size_bytes = value
+		# (total, free) bytes of the volume (of its container on APFS, as statvfs counts), None where diskutil gives none
+		space = tuple(parse_bytes_from_diskutil_size(current.get(f"Container {part} Space") or current.get(f"Volume {part} Space"))
+			for part in ("Total", "Free"))
 		model = current.get("Device / Media Name") or current.get("Media Name") or ""
 		serial = current.get("Serial Number") or ""
 		# Type (Bundle) is the word mount prints (apfs, msdos, exfat, hfs), so a mounted and an unmounted volume read
@@ -533,6 +556,7 @@ def get_macos_diskutil_info(timeout=0, unanswered=None):
 			discard = "N/A"
 		info_map[devnode] = {
 			"SIZE_BYTES": size_bytes,
+			"SPACE": None if None in space else space,
 			"FSTYPE": fstype,
 			"UUID": uuid,
 			"LABEL": label,
@@ -553,8 +577,24 @@ _HUNG_STATVFS = {}
 # known to hang adds nothing). Network mounts add their round trip (not measured here).
 STATVFS_MIN_WAIT = 0.5
 
-def _statvfs_with_timeout(mountpoint, timeout):
-	"""os.statvfs that gives up after `timeout` seconds (dead NFS/CIFS server).
+class CoveredMount(OSError):
+	"""The mount's path does not lead to it: another filesystem is mounted over it or over a folder above it, or it was
+	unmounted since the mounts were read."""
+
+def _statvfs(mountpoint, dev):
+	"""os.statvfs of the filesystem of device number dev (None: whichever is there). It goes by the path, where another
+	filesystem can answer instead, or nothing be (one mounted over /srv has no /srv/data): CoveredMount then."""
+	try:
+		st = os.statvfs(mountpoint)
+		if dev is None or os.stat(mountpoint).st_dev == dev:
+			return st
+	except FileNotFoundError:
+		if dev is None:
+			raise
+	raise CoveredMount(f"another filesystem, or nothing, is at {mountpoint}")
+
+def _statvfs_with_timeout(mountpoint, timeout, dev=None):
+	"""_statvfs that gives up after `timeout` seconds (dead NFS/CIFS server).
 
 	Returns None on timeout. The blocked thread can't be cancelled, so it is
 	remembered and later calls for that mountpoint return None right away
@@ -576,7 +616,7 @@ def _statvfs_with_timeout(mountpoint, timeout):
 	done.acquire()
 	def run():
 		try:
-			result['st'] = os.statvfs(mountpoint)
+			result['st'] = _statvfs(mountpoint, dev)
 		except Exception as e:
 			result['error'] = e
 		finally:
@@ -589,20 +629,20 @@ def _statvfs_with_timeout(mountpoint, timeout):
 		raise result['error']
 	return result['st']
 
-def get_statvfs_use_size(mountpoint, timeout=None):
+def get_statvfs_use_size(mountpoint, timeout=None, dev=None):
 	"""Return (total_bytes, used_bytes, avail_bytes) like GNU df, or None if
 	statvfs did not answer within `timeout` seconds (None = wait forever).
 	An error statvfs answers with (EIO, a dead FUSE mount, a directory this user cannot search) is raised: it is
-	no size of 0.
+	no size of 0. So is one where the filesystem at mountpoint is not dev's (_statvfs).
 
 	used = (f_blocks - f_bfree) * frsize  — actual allocated blocks, not counting
 	root-reserved space as used. avail = f_bavail * frsize (space non-root can use).
 	FSUSE% should be used / (used + avail), matching df Use%.
 	"""
 	if timeout is None:
-		st = os.statvfs(mountpoint)
+		st = _statvfs(mountpoint, dev)
 	else:
-		st = _statvfs_with_timeout(mountpoint, timeout)
+		st = _statvfs_with_timeout(mountpoint, timeout, dev)
 		if st is None:
 			return None
 	block_size = st.f_frsize if st.f_frsize > 0 else st.f_bsize
@@ -610,6 +650,26 @@ def get_statvfs_use_size(mountpoint, timeout=None):
 	avail = st.f_bavail * block_size
 	used = (st.f_blocks - st.f_bfree) * block_size
 	return total, used, avail
+
+def macos_use_size(usage, space):
+	"""usage (get_statvfs_use_size's), or the same from space, diskutil's (total, free) bytes of the volume, where statvfs's
+	total is short of it by 2^32 blocks, or a multiple of that: macOS's statvfs counts blocks in 32 bits, so a volume over
+	16 TiB at 4 KiB a block reads 16 TiB less (measured on macOS 26 with its Python 3.9.6: an empty one of 20 TiB read 4 TiB,
+	94% used). Short by any other figure is no such count: diskutil's is the whole container's, and a volume can have a quota.
+
+	>>> macos_use_size((1000, 350, 650), (1000, 650)), macos_use_size((1000, 350, 650), None)
+	((1000, 350, 650), (1000, 350, 650))
+	>>> macos_use_size((1000, 350, 600), (1000, 650))  # the same total: statvfs's, which leaves out what only root may write
+	(1000, 350, 600)
+	>>> macos_use_size((4397836754944, 4098847424512, 298989330432), (21990022799360, 21987870756864))
+	(21990022799360, 2152042496, 21987870756864)
+	>>> macos_use_size((10 ** 12, 10 ** 12, 0), (4 * 10 ** 12, 3 * 10 ** 12))  # a quota of 1 TB in a container of 4, used up
+	(1000000000000, 1000000000000, 0)
+	"""
+	if space and space[0] > usage[0] and (space[0] - usage[0]) % (2 ** 32 * 512) == 0:  # (512 bytes: the smallest block)
+		total, free = space
+		return total, total - free, free
+	return usage
 
 def read_discard_support(sysfs_block_path):
 	if not sysfs_block_path or not os.path.isdir(sysfs_block_path):
@@ -656,14 +716,23 @@ def read_size(sysfs_block_path):
 	except (TypeError, ValueError):
 		return None
 
-MountEntry = namedtuple("MountEntry", ["MOUNTPOINT", "FSTYPE", "OPTIONS"])
+# DEV: the device number (st_dev) of a filesystem that the kernel says a disk holds, else None: a network or memory
+# filesystem, btrfs (its numbers are its own), and any on macOS, whose mount does not say. READ_ONLY: the filesystem itself is
+# (not only this mount of it), as an image always is.
+MountEntry = namedtuple("MountEntry", ["MOUNTPOINT", "FSTYPE", "DEV", "READ_ONLY"])
+MountEntry.__new__.__defaults__ = (False,)
 
 def parse_mountinfo_line(line):
-	"""Parse one /proc/self/mountinfo line into (device, MountEntry).
+	"""Parse one /proc/self/mountinfo line into (device, MountEntry). The device is the one the kernel has under the line's
+	device number, and the source's name only where the number is no disk's: major 0 (btrfs has numbers of its own, as NFS
+	and tmpfs do), or a disk that has left the system (lost_disks). The name alone can be one no device has: a kernel that
+	mounts its root itself writes /dev/root.
 
 	>>> dev, ent = parse_mountinfo_line('998 997 0:34 /root / rw,relatime - btrfs /dev/sda3 rw')
-	>>> dev, ent.MOUNTPOINT, ent.FSTYPE, ent.OPTIONS[:2]
-	('/dev/sda3', '/', 'btrfs', ['rw', 'relatime'])
+	>>> dev, ent.MOUNTPOINT, ent.FSTYPE, ent.DEV
+	('/dev/sda3', '/', 'btrfs', None)
+	>>> parse_mountinfo_line('85 40 8:17 / /data rw - xfs /dev/sdb1 rw')[1].DEV == os.makedev(8, 17)
+	True
 	>>> parse_mountinfo_line('too short') is None
 	True
 	"""
@@ -677,12 +746,40 @@ def parse_mountinfo_line(line):
 		return None
 	if dash_idx < 6 or dash_idx + 2 >= len(parts):
 		return None
-	mount_point = _decode_proc_path(parts[4])
-	mount_options_str = parts[5]
-	fstype = parts[dash_idx + 1]
-	device_name = _real_device(_decode_proc_path(parts[dash_idx + 2]))
-	options = [x.strip() for x in mount_options_str.split(',') if x.strip()]
-	return device_name, MountEntry(mount_point, fstype, options)
+	number, mount_point, fstype = parts[2], _decode_proc_path(parts[4]), parts[dash_idx + 1]
+	major, minor = (int(part) for part in number.split(':'))
+	by_number = os.path.join(SYS_DEV_BLOCK, number)
+	if major and os.path.exists(by_number):
+		device_name = '/dev/' + os.path.basename(os.path.realpath(by_number))
+	else:
+		device_name = _real_device(_decode_proc_path(parts[dash_idx + 2]))
+	return device_name, MountEntry(mount_point, fstype, os.makedev(major, minor) if major else None, parts[-1].split(',')[0] == 'ro')
+
+def lost_disks(mount_table, block_devices):
+	"""The devices whose disk has left the system (a dead NVMe controller, a drive its HBA dropped, a pulled USB disk).
+	- A device of mount_table (parseMount) that the kernel says a disk holds, and that neither sysfs (block_devices:
+	  get_blocks) nor /dev has. Not one with a /dev node that sysfs does not list (GPFS's), nor one whose source is not
+	  directly in /dev (/dev/mapper's devices stay while they are mounted), nor btrfs's /dev/root: a kernel that mounts its
+	  root itself writes that, and btrfs's number does not say which disk it is.
+	- A device-mapper or md device (LVM, LUKS, RAID) that holds one, or holds a device that does: it stays, and so does its
+	  link to the disk in /sys/class/block/<device>/slaves, which then leads nowhere. (An md array that has dropped the disk,
+	  as mdadm's udev rule makes a redundant one do, has no such link.)
+	Empty where sysfs lists no device at all (a container without it): it was not asked, so it did not say that one is gone."""
+	if not block_devices:
+		return set()
+	lost = {device for device, entries in mount_table.items()
+		if any(entry.DEV is not None or (entry.FSTYPE == 'btrfs' and device != '/dev/root') for entry in entries)
+		and os.path.dirname(device) == '/dev' and device not in block_devices and not os.path.exists(device)}
+	@functools.lru_cache(maxsize=None)  # each device once: with 50 volumes over 200 LUNs of 4 paths each refresh took 4 s without it
+	def holds_lost(device):
+		disk = get_partition_parent_name(device) or device  # a partition (md0p1) has no slaves of its own
+		slaves = os.path.join('/sys/class/block', os.path.basename(disk), 'slaves')
+		try:
+			return any(not os.path.exists(os.path.join(slaves, name)) or holds_lost('/dev/' + name) for name in os.listdir(slaves))
+		except OSError:
+			return False  # macOS
+	lost.update(device for device in block_devices if holds_lost(device))
+	return lost
 
 def _real_device(source):
 	"""A mount source under /dev with its symlinks resolved (/dev/mapper/vg-lv to /dev/dm-0); any other source as it
@@ -699,8 +796,8 @@ def parse_darwin_mount_line(line):
 	point is what lies between, so either may hold spaces, and the mount point " (".
 
 	>>> dev, ent = parse_darwin_mount_line('/dev/disk3s1 on / (apfs, local, journaled)')
-	>>> ent.MOUNTPOINT, ent.FSTYPE, ent.OPTIONS[1]
-	('/', 'apfs', 'local')
+	>>> ent.MOUNTPOINT, ent.FSTYPE
+	('/', 'apfs')
 	>>> parse_darwin_mount_line('//me@nas/My Share on /Volumes/My Share (smbfs, nodev, nosuid, mounted by me)')[0]
 	'//me@nas/My Share'
 	>>> parse_darwin_mount_line('/dev/disk4s1 on /Volumes/Backup (old) (msdos, local)')[1].MOUNTPOINT
@@ -714,15 +811,15 @@ def parse_darwin_mount_line(line):
 	if not match:
 		return None
 	device_name = _real_device(match.group(1))
-	mount_point = match.group(2)
-	options = [x.strip() for x in match.group(3).split(",") if x.strip()]
-	fstype = options[0] if options else ""
-	return device_name, MountEntry(mount_point, fstype, options)
+	# the filesystem type is the first of the options
+	options = [option.strip() for option in match.group(3).split(",")]
+	return device_name, MountEntry(match.group(2), options[0], None, "read-only" in options)
 
 def parseMount(timeout=0, unanswered=None):
 	"""Map device -> [MountEntry]. timeout: seconds macOS's `mount` may go without output (0: no limit).
-	unanswered: a dict that gets 'mount': macOS's `mount`'s return code when it did not answer in full (124: the
-	timeout stopped it; 127: not found; any other: it failed). What it printed is still read."""
+	unanswered: a dict that gets 'mount' when the mounts could not be read in full: macOS's `mount`'s return code (124:
+	the timeout stopped it; 127: not found; any other: it failed), or None on Linux, where /proc/self/mountinfo could not
+	be read. What was read is still used."""
 	mount_table = defaultdict(list)
 	def add(parsed):
 		# Skip autofs triggers: stat-ing them mounts the target (df skips them
@@ -740,11 +837,14 @@ def parseMount(timeout=0, unanswered=None):
 	try:
 		# As os.fsdecode reads a path: a mount point with bytes that are not UTF-8 (or not ASCII, Python 3.6 in the C
 		# locale) reaches statvfs as the same bytes. 1.63 dropped them, and its statvfs failed (FSUSE% ERROR).
-		with open(MOUNTINFO_PATH, 'r', encoding=sys.getfilesystemencoding(), errors='surrogateescape') as f:
+		# newline: a carriage return in a mount point, which the kernel does not escape, ends no line.
+		with open(MOUNTINFO_PATH, 'r', encoding=sys.getfilesystemencoding(), errors='surrogateescape', newline='\n') as f:
 			for line in f:
 				add(parse_mountinfo_line(line))
 	except Exception as e:
 		debug_exc('parseMount', e)
+		if unanswered is not None:
+			unanswered['mount'] = None
 	return mount_table
 
 def get_blocks():
@@ -772,8 +872,9 @@ def get_blocks():
 
 def is_block_device(devpath):
 	try:
-		st_mode = os.stat(devpath).st_mode
-		return stat.S_ISBLK(st_mode)
+		# Only a name under /dev/ is asked about: -P hands in every mount source (a share, a word, a path), and stat() of
+		# one can hang here, in the main thread, on a server that does not answer.
+		return devpath.startswith('/dev/') and stat.S_ISBLK(os.stat(devpath).st_mode)
 	except Exception:
 		return False
 
@@ -869,11 +970,14 @@ STAT_SECTOR_BYTES = 512
 
 def get_read_write_rate_throughput_iter(sysfs_block_path):
 	"""Yield (read_Bps, write_Bps) samples for a block device, (None, None) for one that could not be read: macOS,
-	which has no per-device throughput to read, a device gone from sysfs, an unreadable or short stat.
+	which has no per-device throughput to read, a device gone from sysfs, an unreadable or short stat, and a partition of an
+	NVMe disk under the kernel's own multipath: the kernel counts only the whole disk's I/O there, and its partitions' stat
+	stays all zeros, which is not idle.
 
 	The first sample read is a lifetime busy-time average: total bytes transferred
 	divided by time spent doing I/O since boot (from the stat time fields).
 	That gives an immediate non-zero estimate without waiting for a poll interval.
+	A direction that moved bytes in 0 ms of counted time has no rate: None, not 0.
 
 	Later samples are interval rates: delta bytes / wall-clock elapsed since the
 	previous sample read (used by watch mode after the first refresh). A counter below
@@ -883,6 +987,7 @@ def get_read_write_rate_throughput_iter(sysfs_block_path):
 		while True:
 			yield None, None
 	rx_path = os.path.join(sysfs_block_path, "stat")
+	nvme_multipath = '/nvme-subsystem/' in os.path.realpath(sysfs_block_path)
 	previous = None  # (time, bytes read, bytes written) of the last sample read
 	while True:
 		try:
@@ -897,9 +1002,12 @@ def get_read_write_rate_throughput_iter(sysfs_block_path):
 			debug_exc('throughput', e)
 			yield None, None
 			continue
+		if nvme_multipath and not any(fields):
+			yield None, None
+			continue
 		if previous is None:
-			read_throughput = int(bytes_read / read_time) if read_time > 0 else 0
-			write_throughput = int(bytes_written / write_time) if write_time > 0 else 0
+			read_throughput = int(bytes_read / read_time) if read_time > 0 else (None if bytes_read else 0)
+			write_throughput = int(bytes_written / write_time) if write_time > 0 else (None if bytes_written else 0)
 		else:
 			elapsed_time = now - previous[0]
 			read_throughput = _interval_rate(bytes_read - previous[1], elapsed_time)
@@ -971,12 +1079,15 @@ def find_stuck_smartctl(older_than, proc='/proc'):
 			comm = stat[stat.index('(') + 1:stat.rindex(')')]
 			# sudo runs a command pinned by digest through its file descriptor (fexecve):
 			# before Linux 6.14 its comm is then that number, so argv[0] tells.
-			if comm != 'smartctl' and not comm.isdigit():
+			# smartctl.* too: what a wrapper execs under the name smartctl (Debian's
+			# diversion runs smartctl.distrib, whose comm is cut to smartctl.distri), told from a
+			# script such as smartctl.sh by argv[0], which is that one's interpreter.
+			if comm.split('.')[0] != 'smartctl' and not comm.isdigit():
 				continue
 			starttime = int(stat.rsplit(')', 1)[1].split()[19])
 			if boot - starttime / clk_tck > older_than:
 				argv = read_text(os.path.join(proc, pid, 'cmdline')).split('\0')
-				if comm.isdigit() and os.path.basename(argv[0]) != 'smartctl':
+				if comm != 'smartctl' and os.path.basename(argv[0]).split('.')[0] != 'smartctl':
 					continue
 				stuck.update(os.path.realpath(a) for a in argv[1:] if a.startswith('/dev/'))
 		except (AttributeError, IndexError, OSError, ValueError):
@@ -999,6 +1110,12 @@ def parse_smart_health(lines):
 	'OK'
 	>>> parse_smart_health(['Smartctl open device: /dev/sda failed: Permission denied'])
 	'DENIED'
+	>>> parse_smart_health(['SMART overall-health self-assessment test result: UNKNOWN!'])
+	'UNKNOWN'
+	>>> parse_smart_health(['Read NVMe SMART/Health Information failed: Permission denied'])
+	'DENIED'
+	>>> parse_smart_health(['Read NVMe SMART/Health Information failed: Invalid Field in Command (0x002)'])
+	''
 	>>> parse_smart_health(['/dev/sda: Unable to detect device type'])
 	''
 	>>> parse_smart_health(['Device is in STANDBY mode, exit(2)'])
@@ -1010,8 +1127,9 @@ def parse_smart_health(lines):
 		line = line.lower()
 		if SMART_STANDBY_RE.search(line):
 			return 'STANDBY'
-		if "health" in line:
-			return line.rpartition(':')[2].strip().upper().replace('PASSED', 'OK')
+		if "overall-health" in line or "health status:" in line:  # (not "Read NVMe SMART/Health Information failed: ...")
+			# "UNKNOWN!": smartctl could read neither the status nor the attributes (a USB or SAT bridge), so nobody could tell
+			return line.rpartition(':')[2].strip().upper().replace('PASSED', 'OK').replace('UNKNOWN!', 'UNKNOWN')
 		if "denied" in line:
 			return 'DENIED'
 	return ''
@@ -1057,6 +1175,10 @@ def keep_fstype(device_name, fstype, formated_only, show_squashfs):
 	if formated_only and not fstype:
 		return False
 	return show_squashfs or not is_squashfs_loop(device_name, fstype)
+
+# Always 100% used, so there is no space to run out of: images, written once by the tool that makes them (macOS calls ISO 9660
+# cd9660), and macOS's /dev. And udf where it is read-only (Windows' and DVDs' images; a stick or a disk can be written to).
+ALWAYS_FULL_FSTYPES = {'iso9660', 'cd9660', 'squashfs', 'erofs', 'cramfs', 'devfs'}
 
 def df_use_percent(used_bytes, avail_bytes):
 	"""FSUSE% like GNU df Use%: used / (used + avail for non-root), rounded
@@ -1156,7 +1278,7 @@ def hidden_before_smart(mounted, rate, size, active_only, show_zero_size_devices
 	which can hang, and one that failed stays shown, -A too) that -A finds idle (rate: its (read, write) throughput, as
 	read this refresh), or whose size sysfs gives as 0 (hidden unless --show_zero_size_devices; None: not read, as on
 	macOS, where diskutil gives it). Not -F, which needs lsblk's answer: waiting for it before the starts would hold
-	every smartctl back, and a hung lsblk would hold them to the deadline.
+	every smartctl back, and a hung lsblk would make each refresh up to one --timeout longer.
 
 	>>> hidden_before_smart(False, (0, 0), 512, True, False), hidden_before_smart(True, (0, 0), 512, True, False)
 	(True, False)
@@ -1215,16 +1337,21 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 					filter_patterns=None,invert_match=False,match_devname_only=False,timeout=None,
 					debug=False,cut=None,unanswered=None):
 	"""Rows of the table, header first. unanswered: a dict that gets, for each command that did not answer in full
-	('diskutil', 'mount', 'lsblk'; see CUT_WHAT), its return code. `mount` (macOS) is always recorded, `diskutil` when a
-	column it fills is collected, `lsblk` only when FSTYPE, UUID, MODEL or SERIAL is collected, or -F. 124 the timeout
-	stopped it (or it was still running at the deadline), 127 not found, any other it failed. cut: a list that gets the
-	name of each command the timeout stopped (as in 1.62; unanswered has them too).
+	('diskutil', 'mount', 'lsblk'; see CUT_WHAT), its return code. `mount` is always recorded (on
+	Linux as None, where /proc/self/mountinfo could not be read), `diskutil` when a column it fills is collected, `lsblk`
+	only when FSTYPE, UUID, MODEL or SERIAL is collected, or -F. 124 the timeout stopped it (or it was still running at the
+	deadline), 127 not found, any other it failed. cut: a list that gets the name of each command the timeout stopped (as
+	in 1.62; unanswered has them too).
 
 	-F, -A and the size filters drop a row only on a value that was read: a SIZE diskutil or sysfs did not give is not
 	a zero size, a blank FSTYPE whose source did not answer in full is not "no filesystem", and throughput not read
 	(macOS has none to read) is not idle. Such a row stays, with SIZE, FSTYPE, READ or WRITE blank. A pattern is matched
 	against what was read, so it can still drop a row whose value was not. A mount whose statvfs failed stays
-	too, with SIZE blank and FSUSE% ERROR (one that hung: TIMEOUT).
+	too, with SIZE blank and FSUSE% ERROR (one that hung: TIMEOUT). One that another mount covers or hides (Linux, a filesystem on a
+	listed disk, not btrfs) has SIZE blank and FSUSE% N/A.
+
+	A mounted filesystem whose disk has left the system (lost_disks) has its row too, with SMART UNKNOWN: its FSUSE% is
+	what the kernel remembers. A volume on such a disk reads UNKNOWN too.
 
 	smartctl starts only on the disks of the rows that survive the filters known before the starts: -M, a -D pattern, -v
 	with no pattern and, for an unmounted device, -A's idle and (on Linux, without show_zero_size_devices) a size of 0
@@ -1264,7 +1391,8 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 	# (a pattern matches it too; -F needs lsblk's answer, see hidden_before_smart). A row waits for every smartctl that
 	# starts (its --timeout, or with no limit at -t 0), so none is left running when the refresh ends but a stuck one.
 	mount_table = parseMount(timeout, unanswered=unanswered)
-	target_devices = set(block_devices)
+	lost = lost_disks(mount_table, block_devices)
+	target_devices = set(block_devices) | lost
 	if pseudo:
 		target_devices.update(mount_table.keys())
 	if filter_patterns and match_devname_only:
@@ -1315,7 +1443,7 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 	deadline = time.monotonic() + timeout if timeout else None
 	late_stopped = False
 	macos_info = {}
-	if IS_DARWIN and {'SIZE','FSTYPE','UUID','LABEL','MODEL','SERIAL','DISCARD'}.intersection(collect_fields):
+	if IS_DARWIN and {'SIZE','FSUSE%','FSTYPE','UUID','LABEL','MODEL','SERIAL','DISCARD'}.intersection(collect_fields):
 		macos_info = get_macos_diskutil_info(timeout=timeout, unanswered=unanswered)
 	uuid_dict = {}
 	if 'UUID' in output_fields_set:
@@ -1382,7 +1510,9 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 					device_properties['DISCARD'] = read_discard_support(parent_sysfs_path)
 		# SMART is the whole disk's: a partition with no /dev node of its own reads its disk's when the disk's node is here
 		disk = smart_disks.get(device_name)
-		if disk:
+		if device_name in lost:
+			device_properties['SMART'] = 'UNKNOWN'
+		elif disk:
 			if disk in smart_infos:
 				if disk not in smart_status:
 					smart_info_obj = smart_infos[disk]
@@ -1400,7 +1530,7 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 				device_properties['SMART'] = 'NO SMARTCTL'
 		elif 'SMART' in output_fields_set and listed and has_sysfs_device(parent_name or device_name):
 			# a hardware disk that sysfs lists but this system has no /dev node for, nor for its disk (a container that
-			# sees the host's /sys): its SMART can't be read, and a blank would count as healthy
+			# sees the host's /sys): its SMART can't be read, and a blank would count as healthy (as in lost, above)
 			device_properties['SMART'] = 'UNKNOWN'
 		# -A drops a device only on throughput read as none (one not read, as on macOS, is not idle), and keeps a mount
 		# of it that failed, below
@@ -1426,22 +1556,29 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 				device_properties['MOUNTPOINT'] = mount_entry.MOUNTPOINT
 				statvfs_wait = None if deadline is None else max(_remaining(deadline), STATVFS_MIN_WAIT)
 				try:
-					usage = get_statvfs_use_size(device_properties['MOUNTPOINT'], timeout=statvfs_wait)
+					usage = get_statvfs_use_size(device_properties['MOUNTPOINT'], timeout=statvfs_wait,
+						dev=mount_entry.DEV if listed else None)  # (GPFS's number is not a listed device's)
 					not_read = 'TIMEOUT'  # statvfs gave no answer in time
+				except CoveredMount as e:
+					debug_exc('statvfs', e)
+					usage, not_read = None, 'N/A'  # out of reach: no use to judge, and no fault
 				except Exception as e:
 					debug_exc('statvfs', e)
 					usage, not_read = None, 'ERROR'  # statvfs answered with an error
 				if usage is None:
+					if idle and not_read == 'N/A':
+						continue
 					# A hung or failing mount: always show it, it's what you'd want to see (-A too). No size was read,
 					# which is not a size of 0, so the row stays and FSUSE% says why it has no number.
 					device_properties['SIZE'] = ''
 					device_properties['FSUSE%'] = not_read
 					output_list.append([device_properties[output_field] for output_field in output_fields])
 					continue
-				size_bytes, used_bytes, avail_bytes = usage
+				size_bytes, used_bytes, avail_bytes = macos_use_size(usage, macos_info.get(device_name, {}).get('SPACE'))
 				if idle or (size_bytes == 0 and not show_zero_size_devices):
 					continue
-				device_properties['FSUSE%'] = df_use_percent(used_bytes, avail_bytes)
+				full_by_design = mount_entry.FSTYPE in ALWAYS_FULL_FSTYPES or (mount_entry.FSTYPE == 'udf' and mount_entry.READ_ONLY)
+				device_properties['FSUSE%'] = 'N/A' if full_by_design else df_use_percent(used_bytes, avail_bytes)
 				device_properties['SIZE'] = format_size(size_bytes, print_bytes, use_1024)
 				output_list.append([device_properties[output_field] for output_field in output_fields])
 		elif not idle:
@@ -1570,7 +1707,7 @@ def nothing_to_check(table, filters):
 	"""Why --check could judge nothing from `table` (get_drives_info's rows, header first; empty when no output field
 	is valid), after the `filters` named on the command line: no checked column (-x leaves out both, which is also the
 	only way to be left no valid output field), no data row, or no row with a value in a checked column (an unmounted
-	loop, zram or device-mapper device has no FSUSE% and no SMART). The table decides, whatever the filters are or what
+	loop, zram or device-mapper device has no FSUSE% and no SMART; FSUSE% N/A is none). The table decides, whatever the filters are or what
 	their patterns match; the filters are named only to say why. A check of nothing is not a healthy one: each reason
 	makes a run that looks healthy "could not tell" (3). A row with a checked value is judged, so a run with one has
 	no reason here; one with none has no problem or unknown either (a blank SMART is healthy, a blank FSUSE% unread).
@@ -1596,14 +1733,17 @@ def nothing_to_check(table, filters):
 	if len(table) == 1:
 		reasons.append(f"no row is left to judge after the filters ({', '.join(filters)})" if filters
 			else "no block device is listed or shown")
-	elif checked and not any(row[header.index(field)] for row in table[1:] for field in checked):
+	elif checked and all(row[header.index(field)] in ('', 'N/A') for row in table[1:] for field in checked):
 		reasons.append(f"no row holds a value in {' or '.join(checked)}")
 	return reasons
 
 def cut_note(command, timeout, returncode=TIMEOUT_RETURNCODE):
 	"""The stderr line for a command that did not answer in full (see CUT_WHAT), by its return code: 124 stopped by
-	--timeout (or still running at the deadline), 127 not found, any other failed.
+	--timeout (or still running at the deadline), 127 not found, any other failed; None: 'mount' on Linux, which is no
+	command there (parseMount).
 
+	>>> cut_note('mount', 2, None)
+	'/proc/self/mountinfo could not be read: mounted filesystems may be missing, or listed with no MOUNTPOINT or FSUSE%.'
 	>>> cut_note('mount', 0.5)
 	'mount was stopped by -t 0.5 before it finished: mounted filesystems may be missing, or listed with no MOUNTPOINT or FSUSE%. A larger -t gives it longer.'
 	>>> cut_note('lsblk', 2, 127)[:53]
@@ -1611,6 +1751,8 @@ def cut_note(command, timeout, returncode=TIMEOUT_RETURNCODE):
 	>>> cut_note('mount', 2, 1)
 	'mount failed (exit 1): mounted filesystems may be missing, or listed with no MOUNTPOINT or FSUSE%.'
 	"""
+	if returncode is None:
+		return f"{MOUNTINFO_PATH} could not be read: {CUT_WHAT[command]}."
 	if returncode == TIMEOUT_RETURNCODE:
 		return f"{command} was stopped by -t {timeout:g} before it finished: {CUT_WHAT[command]}. A larger -t gives it longer."
 	if returncode == NOT_FOUND_RETURNCODE:
@@ -1641,6 +1783,9 @@ def rows_to_objects(rows):
 
 
 def main():
+	# Where the program that started statblk ignores SIGCHLD, so does statblk, and the kernel drops each command's exit status: all of
+	# them would count as ones that worked.
+	signal.signal(signal.SIGCHLD, signal.SIG_DFL)
 	parser = argparse.ArgumentParser(description="Gather disk and partition info for block devices.",
 		epilog="READ/WRITE: the first query shows each device's since-boot average (bytes / time spent on I/O, idle time left out), i.e. its typical work pattern, not a real-time rate; later watch refreshes show live rates (a device that /sys/class/block stops listing for one refresh starts over with its since-boot average when it returns).")
 	parser.add_argument('-j','--json', help="Produce JSON output (list of rows, header first)", action="store_true")
@@ -1650,15 +1795,15 @@ def main():
 	parser.add_argument('-F','-fo','--formated_only', help="Show only formated filesystems", action="store_true")
 	parser.add_argument('-M','-mo','--mounted_only', help="Show only mounted filesystems", action="store_true")
 	parser.add_argument('-B','-bo','--best_only', help="Show only shortest mount point for each device", action="store_true")
-	parser.add_argument('-A','-ao','--active_only', help="Show only active devices (read/write activity since boot on the first query, during the last interval on later watch refreshes; a device that /sys/class/block stops listing for one refresh starts over with its since-boot average when it returns); rows with no throughput to read (macOS, -P) and mounts that fail (FSUSE%% ERROR or TIMEOUT) stay", action="store_true")
+	parser.add_argument('-A','-ao','--active_only', help="Show only active devices (read/write activity since boot on the first query, during the last interval on later watch refreshes; a device that /sys/class/block stops listing for one refresh starts over with its since-boot average when it returns); rows with no throughput to read (macOS, -P, or bytes moved in 0 ms) and mounts that fail (FSUSE%% ERROR or TIMEOUT) stay", action="store_true")
 	parser.add_argument('-R','--full', help="Show full device information, do not collapse drive info when length > console length", action="store_true")
-	parser.add_argument('-P','--pseudo', help="Include pseudo file systems as well (tmpfs / nfs / cifs etc.)", action="store_true")
+	parser.add_argument('-P','--pseudo', help="Include file systems that are on no block device as well (tmpfs / nfs / cifs / zfs etc.)", action="store_true")
 	parser.add_argument('-o','--output', help="Specify which output columns to print.Use comma to separate columns. default: all available", default="all", type=str)
 	parser.add_argument('-x','--exclude', help="Specify which output columns to exclude.Use comma to separate columns. default: none", default="", type=str)
 	parser.add_argument('-t','--timeout', help="Set command timeout in seconds (default: 2; 0: no limit, but a disk reads TIMEOUT while another process's smartctl on it has run over 60 s)", default=2, type=float)
 	parser.add_argument('-w','--watch', metavar='SECONDS', type=float, default=None,
 						help="Repeat output every SECONDS (watch mode). Equivalent to a trailing integer positional.")
-	parser.add_argument('--check', help="Health check: print the rows that need attention, and exit 1 if one has a problem (SMART failing, FSUSE%% >= --max_use, hung mount), else 3 if one could not be checked (SMART unreadable, FSUSE%% ERROR), if nothing could be (-x leaves out FSUSE%% and SMART, or the filters leave no row, or no block device is listed, or no row holds a value in FSUSE%% or SMART: said on stderr), or if a command that can hide what is checked did not answer in full (named on stderr); when all is healthy, print nothing (-j: the header row, -J: []) and exit 0", action="store_true")
+	parser.add_argument('--check', help="Health check: print the rows that need attention, and exit 1 if one has a problem (SMART failing, FSUSE%% >= --max_use, hung mount), else 3 if one could not be checked (SMART unreadable, FSUSE%% ERROR), if nothing could be (-x leaves out FSUSE%% and SMART, or the filters leave no row, or no block device is listed, or no row holds a value in FSUSE%% or SMART: said on stderr), or if a command that can hide what is checked did not answer in full, or the mounts could not be read (named on stderr); when all is healthy, print nothing (-j: the header row, -J: []) and exit 0", action="store_true")
 	parser.add_argument('--max_use', metavar='PCT', type=int, default=90, help="FSUSE%% at or above which --check reports a filesystem (default: 90)")
 	parser.add_argument('--sudo', help="Run smartctl as root with sudo, needed for SMART on many systems: one sudo -v a refresh; lsblk, diskutil and mount run as you. Where sudo cannot ask for a password (cron), run as root or as a user whose sudo rules are all NOPASSWD", action="store_true")
 	parser.add_argument('--show_zero_size_devices', help="Show devices with zero size", action="store_true")
@@ -1691,6 +1836,9 @@ def main():
 				args.filter_patterns = args.filter_patterns[:-1]
 			except Exception:
 				pass
+	if args.filter_patterns:
+		# before anything runs; a check that cannot say what to check could not tell, and 1 is a problem found
+		compile_filter_pattern(args.filter_patterns, CHECK_UNKNOWN if args.check else 2)
 	if args.check:
 		if print_period > 0:
 			parser.error("--check runs once and can't be combined with --watch or a trailing interval")
@@ -1700,7 +1848,8 @@ def main():
 			args.output += ''.join(',' + field for field in CHECK_FIELDS if field not in named)
 	multiCMD.set_sudo(args.sudo)
 	# A terminal is redrawn in place (one write, so no flicker); piped output and JSON keep every refresh.
-	redraw = print_period > 0 and sys.stdout.isatty() and not (args.json or args.json_objects)
+	terminal = sys.stdout is not None and sys.stdout.isatty()
+	redraw = print_period > 0 and terminal and not (args.json or args.json_objects)
 	# A note is said again under each redrawn table only where the redraw wipes it, with stderr on a terminal too (taken
 	# to be that one); anywhere else (a log, a pipe) it is said once per run.
 	renote = redraw and sys.stderr is not None and sys.stderr.isatty()
@@ -1713,11 +1862,11 @@ def main():
 	told = set()  # the commands whose note was printed
 	# --check: the checked columns a command that did not answer in full (stopped by --timeout, not found or failed) can
 	# hide. A filter drops a row only on a value that was read (get_drives_info), so such a command hides a check only
-	# where its answer is the check's input: mount lists the mounted filesystems (their FSUSE%, and with -M the rows),
-	# and a pattern (not -D) matches any cell it fills.
+	# where its answer is the check's input: mount lists the mounted filesystems (their FSUSE%, with -M the rows, and on
+	# Linux those whose disk is gone: lost_disks), and a pattern (not -D) matches any cell it fills.
 	patterns = bool(args.filter_patterns) and not args.match_devname_only
 	def cut_hides(command):
-		if patterns or (command == 'mount' and args.mounted_only):
+		if patterns or (command == 'mount' and (args.mounted_only or not IS_DARWIN)):
 			return set(CHECK_FIELDS)
 		return {'FSUSE%'} if command == 'mount' else set()
 	try:
@@ -1757,7 +1906,9 @@ def main():
 					results = drop_empty_columns(results)
 				# JSON output is already escaped by json.dumps; the table is not.
 				safe_rows = [[printable(str(value)) for value in row] for row in results]
-				table = multiCMD.pretty_format_table(safe_rows,full=args.full)
+				# cut to the width only of a terminal it is written to (multiCMD would take stdin's for a pipe), or where a
+				# program that shows it on one says so by COLUMNS (watch)
+				table = multiCMD.pretty_format_table(safe_rows,full=args.full or not (terminal or os.environ.get('COLUMNS')))
 				if print_period > 0:
 					header = f"Every {print_period:g}s on {socket.gethostname()}: {time.strftime('%Y-%m-%d %H:%M:%S')}"
 					clear = '\033[H\033[J' if redraw else ''

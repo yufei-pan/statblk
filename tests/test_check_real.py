@@ -124,7 +124,8 @@ def test_mac_unmounted_failing_disk_is_judged_from_the_real_capture(monkeypatch,
 def test_mac_unmounted_failing_disk_with_no_diskutil_column(monkeypatch, capsys):
     # No column needs diskutil, so it does not run and no size is read: disk0's rows stay, and its SMART is judged.
     run = _mac(monkeypatch, "/dev/disk0")
-    assert _run(monkeypatch, capsys, ["--check", "-t", "2", "-o", "NAME,FSUSE%,SMART"], run) == (1, DISK0, "T\n", "")
+    # (FSUSE%, which --check adds, needs it for a volume of 2^32 blocks or more.)
+    assert _run(monkeypatch, capsys, ["--check", "-t", "2", "-o", "NAME,SMART", "-x", "FSUSE%"], run) == (1, DISK0, "T\n", "")
     assert not [command for command in run.given if "diskutil" in command]
 
 
@@ -642,7 +643,7 @@ def test_the_deadline_runs_on_the_monotonic_clock_and_a_start_is_compared_on_the
             return sdb
         return healthy(command, *a, **k)
 
-    def statvfs(mountpoint, timeout=None):
+    def statvfs(mountpoint, timeout=None, **k):
         statvfs_waits.append(timeout)
         clock.now += 0.5
         return 1000, 350, 650
@@ -1050,3 +1051,61 @@ def test_linux_check_of_one_disk_given_its_node_and_the_other_not(monkeypatch, c
     rows = statblk.get_drives_info(output="NAME,SMART")
     assert dict((r[0], r[1]) for r in rows[1:]) == {**{name: "" for name in VIRTUAL_NAMES},
                                                       "sda": "OK", "sda1": "OK", "sdb": "UNKNOWN", "sdb1": "UNKNOWN"}
+
+
+def test_linux_a_smartctl_that_says_unknown_could_not_tell(monkeypatch, capsys, tmp_path):
+    # An ATA disk behind a USB or SAT bridge that answers neither SMART RETURN STATUS nor the attributes: smartctl's own
+    # words (ataprint.cpp, 7.4) hold a verdict of UNKNOWN!, which up to 1.72 counted as a failure (exit 1).
+    healthy = _linux(monkeypatch, tmp_path, "/dev/none")
+
+    def run(command, *a, **k):
+        if "smartctl" in command and command.endswith(" /dev/sdb"):
+            return FakeCmdResult(["SMART Status not supported: Incomplete response, ATA output registers missing",
+                                  "SMART overall-health self-assessment test result: UNKNOWN!",
+                                  "SMART Status, Attributes and Thresholds cannot be read."], 4)
+        return healthy(command, *a, **k)
+    code, [table], _out, err = _run_tables(monkeypatch, capsys, ["--check", "-t", "2", "-o", "NAME"], run)
+    assert (code, err) == (3, "")
+    assert [[row[0], row[-1]] for row in table[1:]] == [["sdb", "UNKNOWN"], ["sdb1", "UNKNOWN"]]
+
+
+NO_MOUNTINFO = "{} could not be read: mounted filesystems may be missing, or listed with no MOUNTPOINT or FSUSE%.\n"
+
+
+@pytest.mark.parametrize("argv, failing, expected", [
+    (["--check"], "/dev/none", (3, [])),  # every disk is healthy, and no filesystem's use was judged: up to 1.72 exit 0
+    (["--check", "-x", "FSUSE%"], "/dev/none", (3, [])),  # a filesystem whose disk is gone (SMART UNKNOWN) would not show
+    (["--check"], "/dev/sdb", (1, ["sdb", "sdb1"])),
+    ([], "/dev/none", (0, ["sda", "sda1", "sdb", "sdb1"])),
+], ids=["check", "check without FSUSE%", "check with a problem", "table"])
+def test_linux_mounts_that_could_not_be_read_are_named_and_unknown(monkeypatch, capsys, tmp_path, argv, failing, expected):
+    run = _linux(monkeypatch, tmp_path, failing)
+    monkeypatch.setattr(statblk, "MOUNTINFO_PATH", str(tmp_path / "gone"))  # a chroot with no /proc
+    code, names, _out, err = _run(monkeypatch, capsys, ["-t", "2"] + argv, run)
+    assert (code, names) == expected
+    assert err == NO_MOUNTINFO.format(tmp_path / "gone")
+
+
+@pytest.mark.parametrize("fstype, itself, expected", [
+    # an install server's image on a loop device; udf: Windows' installation ISO; cd9660 and devfs are macOS's names
+    *((fstype, "ro", (0, [], "", "")) for fstype in ("iso9660", "udf", "squashfs", "erofs", "cramfs", "cd9660", "devfs")),
+    ("udf", "rw", (1, ["loop0"], "T\n", "")),  # a stick or a disk that is written to can run out of space
+    ("ext4", "ro", (1, ["loop0"], "T\n", "")),  # one that can be written: mounted read-only or not, full is full
+])
+def test_linux_an_image_that_nobody_can_write_has_no_use_to_judge(monkeypatch, capsys, tmp_path, fstype, itself, expected):
+    # Such a filesystem is made full: 100% used is all it can be. Up to 1.72 a mounted ISO made every --check exit 1.
+    run = _linux(monkeypatch, tmp_path, "/dev/none")
+    with open(str(tmp_path / "mountinfo"), "a") as mountinfo:
+        # the last field is the filesystem's own state; the mount's, before the "-", can differ from it
+        mountinfo.write("120 99 7:0 / /srv/image rw,relatime - %s /dev/loop0 %s\n" % (fstype, itself))
+    monkeypatch.setattr(statblk, "get_blocks", lambda: ["/dev/sda", "/dev/sda1", "/dev/sdb", "/dev/sdb1", "/dev/loop0"])
+
+    def usage(mountpoint, *a, **k):
+        return (700, 700, 0) if mountpoint == "/srv/image" else (1000, 350, 650)
+    argv = ["--show_squashfs", "-t", "2"]
+    assert _run(monkeypatch, capsys, ["--check"] + argv, run, usage=usage) == expected
+    _code, [table], _out, _err = _run_tables(monkeypatch, capsys, ["-o", "NAME,FSUSE%"] + argv, run, usage=usage)
+    assert ["loop0", "100%" if expected[0] else "N/A"] in table
+    # asked for alone, it leaves nothing to judge
+    alone = expected if expected[0] else (3, [], "", _no_value("FSUSE%"))
+    assert _run(monkeypatch, capsys, ["--check", "-x", "SMART", "-D", "loop0"] + argv, run, usage=usage) == alone

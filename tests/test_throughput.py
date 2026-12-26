@@ -73,6 +73,20 @@ def test_unreadable_stat_is_not_read_not_idle(tmp_path, monkeypatch):
     assert next(statblk.get_read_write_rate_throughput_iter(str(tmp_path / "gone"))) == (None, None)
 
 
+@pytest.mark.parametrize("fields, rate", [
+    ([12, 0, 4096, 0, 3, 0, 80, 0, 0, 0, 0], (None, None)),
+    ([12, 0, 4096, 0, 0, 0, 0, 0, 0, 0, 0], (None, 0)),
+    ([0, 0, 0, 0, 3, 0, 80, 0, 0, 0, 0], (0, None)),
+    ([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], (0, 0)),
+], ids=["both", "read", "written", "idle"])
+def test_bytes_moved_in_no_measured_time_are_no_rate_not_zero(tmp_path, monkeypatch, fields, rate):
+    # The kernel counts I/O time in coarse steps, so a little I/O can be at 0 ms. Up to 1.72 that read 0 B/s, and -A hid
+    # the device (and `--check -A` passed over its filesystem).
+    block = make_sysfs_block(tmp_path, "md0", size_sectors=10, stat_fields=fields)
+    monkeypatch.setattr(statblk, "IS_DARWIN", False)
+    assert next(statblk.get_read_write_rate_throughput_iter(str(block))) == rate
+
+
 def test_rate_after_a_sample_that_was_not_read_counts_from_the_last_one_read(tmp_path, monkeypatch):
     # The first sample read is the since-boot average, whatever came before it; later ones count from the last sample
     # read, not from zero (1.63 read the bytes since boot over one interval after a first read that failed).
@@ -109,3 +123,37 @@ def test_counter_reset_between_samples_has_no_rate_for_that_interval(tmp_path, m
     assert next(it) == expected
     stat.write_text("0 0 %d 1000 0 0 %d 2000 0 0 0\n" % (read_after + 400, written_after + 800))
     assert next(it) == (400 * 512 // 2, 800 * 512 // 2)
+
+
+def _nvme(tmp_path, folder, stats):
+    """A disk nvme0n1 with a partition under .../<folder>/nvme0n1, each with this stat; the partition's /sys/class/block."""
+    disk = tmp_path / "sys" / "devices" / folder / "nvme0n1"
+    (disk / "nvme0n1p1").mkdir(parents=True)
+    for path, stat in zip((disk, disk / "nvme0n1p1"), stats):
+        (path / "stat").write_text(" ".join(str(n) for n in stat) + "\n")
+    links = tmp_path / "sys" / "class" / "block"
+    links.mkdir(parents=True)
+    (links / "nvme0n1").symlink_to(str(disk))
+    (links / "nvme0n1p1").symlink_to(str(disk / "nvme0n1p1"))
+    return str(links / "nvme0n1"), str(links / "nvme0n1p1")
+
+
+BUSY = [1149185060, 0, 92011615032, 278841947, 1627713143, 0, 53853552760, 2156813748, 0, 91415745, 2435655695]
+ZEROS = [0] * 11
+
+
+def test_a_partition_of_an_nvme_disk_under_multipath_is_not_idle_but_unread(tmp_path, monkeypatch):
+    # The kernel's native NVMe multipath counts the whole disk's I/O only (6.x and 7.0: a busy disk whose partitions' stat is
+    # all zeros). Up to 1.72 they read 0 B/s, so -A, and -w from its second refresh, hid the busiest filesystem, and
+    # `--check -A` passed over a full one.
+    monkeypatch.setattr(statblk, "IS_DARWIN", False)
+    disk, partition = _nvme(tmp_path, "virtual/nvme-subsystem/nvme-subsys0", (BUSY, ZEROS))
+    assert next(statblk.get_read_write_rate_throughput_iter(disk))[0] > 0
+    samples = statblk.get_read_write_rate_throughput_iter(partition)
+    assert [next(samples), next(samples)] == [(None, None), (None, None)]
+
+
+def test_a_partition_of_an_nvme_disk_with_one_path_that_did_nothing_is_idle(tmp_path, monkeypatch):
+    monkeypatch.setattr(statblk, "IS_DARWIN", False)
+    _disk, partition = _nvme(tmp_path, "pci0000:00/0000:01:00.0/nvme/nvme0", (BUSY, ZEROS))
+    assert next(statblk.get_read_write_rate_throughput_iter(partition)) == (0, 0)

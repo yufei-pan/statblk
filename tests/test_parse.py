@@ -27,7 +27,7 @@ def test_parse_lsblk_pairs_decodes_hex_escapes():
 def test_compile_filter_invalid_regex_exits(capsys):
     with pytest.raises(SystemExit) as ei:
         statblk.compile_filter_pattern(["[unterminated"])
-    assert ei.value.code == 1
+    assert ei.value.code == 2
     assert "Invalid filter pattern" in capsys.readouterr().err
 
 
@@ -50,7 +50,7 @@ def test_mountinfo_mountpoint_with_no_break_space_and_ideographic_space():
     # The kernel escapes only space, tab, newline and backslash; str.split() also cut a mount point at U+00A0 or U+3000,
     # so the row got a wrong mount point (and a wrong FSUSE%).
     dev, ent = statblk.parse_mountinfo_line("100 99 8:1 / /mnt/a\u00a0b\u3000c rw,relatime - ext4 /dev/sdz1 rw")
-    assert (dev, ent.MOUNTPOINT, ent.FSTYPE, ent.OPTIONS) == ("/dev/sdz1", "/mnt/a\u00a0b\u3000c", "ext4", ["rw", "relatime"])
+    assert (dev, ent.MOUNTPOINT, ent.FSTYPE, ent.DEV) == ("/dev/sdz1", "/mnt/a\u00a0b\u3000c", "ext4", os.makedev(8, 1))
 
 
 def test_build_symlink_dict_decodes_udev_escapes(tmp_path):
@@ -140,3 +140,21 @@ def test_mountinfo_utf8_mount_point_reaches_statvfs_in_the_c_locale(tmp_path):
     out = subprocess.run([sys.executable, "-c", code], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                          universal_newlines=True)
     assert (out.returncode, out.stdout.strip()) == (0, "True"), out.stderr
+
+
+def test_mountinfo_mount_point_with_a_carriage_return_is_kept(tmp_path, monkeypatch):
+    # The kernel does not escape it, and Python's text mode takes it for a line's end: up to 1.72 the mount was lost.
+    mountinfo = tmp_path / "mountinfo"
+    mountinfo.write_bytes(b"100 99 8:1 / /mnt/a\rb rw - ext4 /dev/sdz1 rw\n101 99 8:2 / /mnt/c rw - ext4 /dev/sdz2 rw\n")
+    monkeypatch.setattr(statblk, "IS_DARWIN", False)
+    monkeypatch.setattr(statblk, "MOUNTINFO_PATH", str(mountinfo))
+    assert [e.MOUNTPOINT for d in ("/dev/sdz1", "/dev/sdz2") for e in statblk.parseMount()[d]] == ["/mnt/a\rb", "/mnt/c"]
+
+
+@pytest.mark.parametrize("line, verdict", [
+    ("Read NVMe SMART/Health Information (NSID 0xffffffff) failed: NVME_IOCTL_ADMIN_CMD: Permission denied", "DENIED"),
+    ("Read NVMe SMART/Health Information (NSID 0xffffffff) failed: Invalid Field in Command (0x002)", ""),
+], ids=["denied", "not read"])
+def test_a_health_log_that_could_not_be_read_is_no_verdict(line, verdict):
+    # The line has "Health" in it: up to 1.72 what follows its last colon was the verdict, and --check exited 1.
+    assert statblk.parse_smart_health(["smartctl 7.4 2023-08-01 r5530", line]) == verdict

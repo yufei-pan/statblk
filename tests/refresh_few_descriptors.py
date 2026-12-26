@@ -1,6 +1,6 @@
 """Not a test: run by test_few_descriptors.py, in a process of its own because it lowers the open-file limit and runs
 stand-in smartctl commands. One real get_drives_info() refresh of many fake disks, each with a stand-in smartctl, through
-the real multiCMD that statblk imports (an installed one of 1.83 or later, else the embedded copy): with the limit low
+the real multiCMD that statblk imports (an installed one of 1.85 or later, else the embedded copy): with the limit low
 only some of the smartctl commands can start at once, and the rest wait for a free descriptor.
 
 argv[1], a JSON object: root (statblk's directory), work (an empty directory for the stand-ins), disks, nofile (the
