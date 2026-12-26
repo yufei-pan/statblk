@@ -7,11 +7,13 @@ Open work lives here and nowhere else (RULES, "Long work: the progress file"). E
 
 ## Open work
 
-### statblk 1.73 (after 1.72)
-- **A fixed disk whose capacity the kernel cannot read is shown, and `--check` judges it,** where 1.72 hides it as it hides an empty card reader; sysfs tells the two apart (a known limitation until now). Two entries become one. State: built without it (feat/173, dbc1e81, 2026-12-25): healthy standby paths of a storage array look the same in sysfs, so a nightly `--check` would exit 3 on healthy hosts; the entry stays, with this as its reason, and the two entries on a stuck `smartctl` are one. Reviewed three times (2026-12-25), each mend in (feat/173, ca311a5); left: the embedded multiCMD 1.85, the version, CentOS 7, the Mac, and a covered mount and a UDF image on a real kernel. From: chief's order of 2026-12-24 to read the limitations anew.
-- **What a fresh reader found in 1.72's code** (whole, 2026-12-24 and 2026-12-25; a limit cut it short, its report written from what it had read; another reads what was left). Nothing was run: each finding is run first, then mended. A filesystem whose disk has left the system while it was mounted gets no row, so `--check` can exit 0 over a dead disk; where the kernel names the root filesystem's source `/dev/root` (cloud images, Raspberry Pi OS), `/` is never judged; `smartctl`'s own "UNKNOWN!" exits 1 where the table says 3; a pattern that cannot be read exits 1 under `--check`, the code for a disk problem. Added scope: a filesystem that is out of inodes reads healthy (as this host's was on 2026-11-06). From the second reader: a mounted ISO makes `--check` exit 1 on every run; a table in a pipe is cut to the terminal's width, so `statblk | grep SERIAL` can miss a disk; a mount hidden under another shows the upper one's use. State: built for 1.73 (2026-12-25), reviewed with it; the inodes, a new column, are designed and not built (after 1.73), and what has no room in 1.73 is in the main session's kept notes for the version after it. From: the user, 2026-12-25, typed to chief: "for the reviews and unfinished works, I think we should still finish them."
+### Full gate before a cas-toolbox roll-up pins it
+- **1.73's full gate.** State: begun 2026-12-25, the day of its release. Done, at first runs: the suites on 3.14, 3.11 and 3.6; CentOS 7 on 3.11 and 3.6.8, the suite and real mounts as root. Left: master's CI for its push (run 51874740349), the Mac, the upgrade from PyPI. If it ends by Sunday 2026-12-27, the week-53 roll-up pins 1.73; if not, 1.72. From: cas/CLAUDE.md's Monday roll-up rule.
 
-- **Left for the version after 1.73** (other readers, looked up in its code on 2026-12-25; what is small of theirs goes into 1.73): the kernel counts a disk's busy time in 32 bits, so the rate since boot is too high after some weeks (a sentence in README, or two samples); a label that is not ASCII ends the table on Python 3.6 without a locale; an unmounted volume loses its FSTYPE, UUID and LABEL where /dev/mapper has nodes and no links. State: not started. From: the same words of the user.
+### statblk 1.74 (after 1.73)
+- **The four deferred entries of docs/limitations.md** (what can still read healthy, all as in 1.72): a full btrfs under another mount, a btrfs of several disks that lost one its source does not name, a btrfs root with the source `/dev/root`; a redundant md array that has dropped a disk (`md/degraded` counts them); a multipath disk with no path left (to be measured first); on macOS a nearly full volume over 16 TiB while `diskutil` does not answer. State: not started. From: the build and reviews of 1.73, 2026-12-25, not asked.
+- **A filesystem that is out of inodes reads healthy.** A new column is designed (2026-12-25; the main session's kept notes), not built. State: not started. From: the user, 2026-12-25, typed to chief: "for the reviews and unfinished works, I think we should still finish them."
+- **What other readers found and 1.73 leaves** (looked up in its code on 2026-12-25): the kernel counts a disk's busy time in 32 bits, so the rate since boot is too high after some weeks (a sentence in README, or two samples); a label that is not ASCII ends the table on Python 3.6 without a locale; an unmounted volume loses its FSTYPE, UUID and LABEL where /dev/mapper has nodes and no links; a Ctrl-C in the first millisecond of the program ends in a traceback. State: not started. From: the same words of the user.
 
 ### Standing rows
 - **Deferred work** is in `docs/limitations.md` (entries of kind "deferred"); each names when it is revisited.
@@ -30,6 +32,15 @@ The user's rulings on how the cas repos are worked, one line each; a line change
 
 ## Questions waiting for the user
 - Decided and answered questions, and the Calls to confirm of older releases, are in docs/progress/questions-decided.md (moved there word for word on 2026-12-25).
+- **Calls to confirm from 1.73 (released 2026-12-25; no answer needed unless you would reverse one):**
+  - (1) `--check` can end otherwise than in 1.72: 3 where a mounted filesystem's disk has left the system, 1 for a full filesystem that 1.72 passed over (a source `/dev/root`, the host's LVM or LUKS seen from a container), no longer 1 for a mounted ISO or a health that smartctl could not read. If a nightly job of yours goes by the code, read the notes' first part.
+  - (2) A disk whose capacity the kernel cannot read is still hidden: healthy standby paths of a storage array look the same, and `--check` would exit 3 on healthy hosts. The entry stays, with this as its reason.
+  - (3) A table in a pipe or a file is whole, so `statblk | less` shows long lines.
+  - (4) On Linux a filesystem that another one is mounted over has no fill grade any more (`N/A`), where 1.72 showed the one on top.
+  - (5) A smartctl that a wrapper started and `--timeout` stops gets up to 1 s to end, so such a run takes up to a second longer.
+  - (6) For programs that use the library: `main()` sets SIGCHLD, so a call from another thread than the main one raises ValueError; the fields of `MountEntry` changed.
+  - (7) Reviews with fewer readers than the rule asks: one outside second opinion was out (its plan's limit).
+  - (8) Agents' rule slips, nothing in the repo or on a machine affected: foreground waits, a container outside the queue, a heredoc.
 
 ## Closed
 - Closed rows, one line each, newest first: docs/progress-closed.md.
