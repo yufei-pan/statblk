@@ -132,7 +132,7 @@ def test_mountinfo_utf8_mount_point_reaches_statvfs_in_the_c_locale(tmp_path):
     os.mkdir(target)
     mountinfo = tmp_path / "mountinfo"
     mountinfo.write_bytes(b"100 99 8:1 / " + target + b" rw - ext4 /dev/sdz1 rw\n")
-    code = ("import statblk; statblk.IS_DARWIN = False; statblk.MOUNTINFO_PATH = %r; "
+    code = ("import statblk; statblk.IS_DARWIN = False; statblk.MOUNTINFO_PATH = %r; statblk.SYS_DEV_BLOCK = '/nonexistent'; "
             "(e,) = statblk.parseMount()['/dev/sdz1']; print(statblk.get_statvfs_use_size(e.MOUNTPOINT) is not None)"
             % str(mountinfo))
     env = dict(os.environ, LC_ALL="C", LANG="C", PYTHONPATH=str(Path(statblk.__file__).resolve().parent))
