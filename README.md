@@ -65,7 +65,7 @@ The first query (a single run, or the first refresh of watch mode) does **not** 
 
 - a parity drive that mostly does long sequential syncs and scrubs shows a high READ (e.g. 150 MiB/s) even while it sits idle;
 - a snap or disk image written once at install time can show a very high WRITE (e.g. 1 GiB/s), because all of its writes happened in one short burst;
-- a device with no I/O since boot shows `0 B/s`, so `-A` on a single run lists the devices that have done any I/O since boot. One that moved bytes in 0 ms of counted time has no rate to show (every md array on the 3.10 kernel of CentOS 7, which counts no time for them): it is blank, and `-A` lists it too.
+- a device with no I/O since boot shows `0 B/s`, so `-A` on a single run lists the devices that have done any I/O since boot. One that moved bytes in 0 ms of counted time has no rate to show (every md array on an older kernel, such as CentOS 7's 3.10, which counts no time for them): it is blank, and `-A` lists it too.
 
 The kernel counts the time of every request separately, so a device with many requests in flight at once (e.g. NVMe under load) reports more busy time than wall-clock time, and its average reads lower than its real transfer speed.
 
@@ -177,7 +177,7 @@ Uses `diskutil` and `mount`, found in `/usr/sbin` and `/sbin` too when `PATH` la
 `--check` answers differently:
 
 - **Exit 3 where 1.72 exited 0** (Linux): a mounted filesystem whose disk has left the system, and an LVM, LUKS or RAID device that holds such a disk (`SMART` `UNKNOWN`; 1.72 had no row, or one with a blank `SMART`); a `/proc/self/mountinfo` that cannot be read (a chroot with no `/proc`); a run with nothing to judge but `N/A` (`Nothing was checked`), as with a pattern that matches only a covered mount on a volume (a partition's row still has its disk's `SMART`).
-- **Exit 1 where 1.72 passed over a full filesystem**: `/` whose source is `/dev/root` (a kernel that mounts its root itself; a btrfs there still has a row only with `-P`), and in a container the bind mounts from the host's LVM or LUKS devices; with `-A`, one on an md array on the 3.10 kernel of CentOS 7, or on a partition of an NVMe disk under the kernel's own multipath (`READ` and `WRITE` are blank now, not `0 B/s`); on macOS, one of 2^32 blocks or more (16 TiB at 4 KiB a block), whose `SIZE` and `FSUSE%` now come from `diskutil`, where it answers.
+- **Exit 1 where 1.72 passed over a full filesystem**: `/` whose source is `/dev/root` (a kernel that mounts its root itself; a btrfs there still has a row only with `-P`), and in a container the bind mounts from the host's LVM or LUKS devices; with `-A`, one on an md array on an older kernel (CentOS 7's 3.10, for one), or on a partition of an NVMe disk under the kernel's own multipath (`READ` and `WRITE` are blank now, not `0 B/s`); on macOS, one of 2^32 blocks or more (16 TiB at 4 KiB a block), whose `SIZE` and `FSUSE%` now come from `diskutil`, where it answers.
 - **No longer exit 1**: a mounted image that was made full (ISO 9660, read-only UDF, squashfs, erofs, cramfs), and macOS's `/dev` with `-P` (`FSUSE%` is `N/A`, not `100%`); a health that smartctl could not read (`UNKNOWN!`, an NVMe health log it may not or cannot read), which is `UNKNOWN` or `DENIED`, exit 3; a pattern that is not a valid regular expression, exit 3 (2 without `--check`); on macOS, a volume over 16 TiB that 1.72 read as nearly full while it was not.
 - **No longer exit 3** (Linux): a filesystem on a disk that is hidden by a mount on a folder above it (`FSUSE%` `N/A`, not `ERROR`).
 
@@ -186,7 +186,7 @@ Also new:
 - On Linux, a filesystem on a disk has `FSUSE%` `N/A` and no `SIZE` where another one is mounted over it, or over a folder above it. 1.72 showed, and judged, the size and use of the one on top, or read `ERROR` (for btrfs and ZFS 1.73 still does).
 - A table that goes to a pipe or a file is whole, not cut to the terminal's width, unless `COLUMNS` is in the environment (as under `watch`).
 - A stuck smartctl that runs under a wrapper as `smartctl.*` (a dpkg diversion's `smartctl.distrib`) is found: its disk reads `TIMEOUT` and gets no new one, where 1.72 left one more at each refresh.
-- On the first query, the `READ` or `WRITE` of a device that moved bytes in 0 ms of counted time (every md array on the 3.10 kernel of CentOS 7) is blank (`null` in `-J`), not `0 B/s`, and `-A` keeps it: 1.72 hid it as idle, so `--check -A` could pass over its full filesystem.
+- On the first query, the `READ` or `WRITE` of a device that moved bytes in 0 ms of counted time (every md array on an older kernel, such as CentOS 7's 3.10) is blank (`null` in `-J`), not `0 B/s`, and `-A` keeps it: 1.72 hid it as idle, so `--check -A` could pass over its full filesystem.
 - `-P` asks the system about no mount source outside `/dev/`: 1.72 looked each one up (a relative one in the current folder), and could hang there on a server that did not answer.
 - Started by a program that ignores SIGCHLD, statblk took every command that failed for one that worked: a failed `lsblk`, `mount` or `diskutil` was not named, and `--check` could exit 0 over it. It now sees the failure there too.
 - The embedded multiCMD is now 1.85. It runs whenever the installed multiCMD is older than 1.85, missing, or fails to import. Nothing statblk shows changes.
