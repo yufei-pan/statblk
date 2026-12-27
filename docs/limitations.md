@@ -121,8 +121,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 ### An LVM RAID whose disk failed in use, and is still in the system, reads healthy
 - Kind: known limitation
 - What the operator sees: a disk under an LVM RAID answers with errors while the volume is in use, and the kernel goes on without
-  it. Where the disk stays in the system and its SMART is `OK`, `statblk --check` exits 0, as every version (from the sources, not
-  run). One that was activated without a disk is `DEGRADED` from 1.75 on, and one whose disk has left the system `UNKNOWN` from
+  it. Where the disk stays in the system and its SMART is `OK`, `statblk --check` exits 0, as every version (by what `/sys` had of one
+  on Linux 6.1: nothing). One that was activated without a disk is `DEGRADED` from 1.75 on, and one whose disk has left the system `UNKNOWN` from
   1.73 on.
 - The way out: `lvs -a -o name,lv_health_status`, or `dmsetup status --target raid` (an `A` for each disk that is in use, a `D` for
   one that failed), as root.

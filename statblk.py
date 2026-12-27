@@ -785,8 +785,8 @@ def covered_mounts(lines):
 
 	The kernel walks a path folder by folder, and goes on in what is mounted on each. So a mount is reached where its parent is,
 	where the parent has no other mount on a folder on the way, and where nothing is mounted on the mount itself. What is mounted
-	over / is never reached, and covers nothing: a path starts at the root, and looks at no mount there. CentOS 7's kernel can have two
-	at one place (one that propagates under another): a path reaches the first.
+	over / is never reached, and covers nothing: a path starts at the root, and looks at no mount there. A kernel can have two at one place
+	(one that propagates under another; seen on 3.10 and 6.1): a path reaches the first.
 
 	>>> root, data, below, over = '20 1 8:1 / / rw', '21 20 8:2 / /a rw', '22 21 8:3 / /a/b rw', '23 20 8:4 / /c/d rw'
 	>>> covered_mounts([root, data, below, over])
@@ -918,8 +918,8 @@ def lost_disks(mount_table, block_devices):
 
 def ext4_errors():
 	"""{device: 'FS ERRORS'} for each mounted ext4 (and ext2 and ext3, where the ext4 driver mounts them) in which the kernel has
-	found an error since its last e2fsck. The count is kept on the disk, so it outlives a reboot and a new mount, and a whole e2fsck
-	sets it to 0. Nothing else says it on every kernel: after an error an ext4 goes on, or takes no more writes (errors=remount-ro, a
+	found an error since its last e2fsck. The count is kept on the disk, so it outlives a reboot and a new mount (but where the disk
+	took no write any more), and a whole e2fsck sets it to 0. Nothing else says it on every kernel: after an error an ext4 goes on, or takes no more writes (errors=remount-ro, a
 	journal that could not be written), and then its mount still says rw, its own options too on newer kernels."""
 	try:
 		names = os.listdir(SYS_FS_EXT4)

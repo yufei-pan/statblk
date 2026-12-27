@@ -257,8 +257,8 @@ def test_covered_mounts_are_those_the_kernel_does_not_reach():
 
 
 def test_of_two_mounts_at_one_place_a_path_reaches_the_first(monkeypatch, capsys, tmp_path):
-    # As CentOS 7's kernel listed them, but for the names, where a tree propagates under a mount and its root is itself mounted over:
-    # /a/x led to sdb1's filesystem, and sdb2's row had its use too. (Later kernels put the one on the other.)
+    # As kernels list them (seen on 3.10 and 6.1), but for the names, where a tree propagates under a mount and its root is itself mounted over:
+    # /a/x led to sdb1's filesystem, and sdb2's row had its use too.
     lines = ("89 95 0:40 / /a/x rw,relatime - btrfs /dev/sdb1 rw,seclabel\n"
              "93 100 0:43 / /m/x rw,relatime shared:69 - tmpfs under rw,seclabel\n"
              "94 93 0:44 / /m/x rw,relatime shared:70 - btrfs /dev/sdb2 rw,seclabel\n"
