@@ -86,23 +86,6 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Approved: chief's decision C804, 2026-12-15 (not the user's words; the user may reverse it): option (A), a known
   limitation with the README sentence 1.72 has. Undo: "wait for lsblk before statblk starts smartctl".
 
-### A btrfs on several disks, or with the source `/dev/root`, can read healthy
-- Kind: deferred
-- What the operator sees: two cases, both as in 1.72. A btrfs on several disks has `SMART` `UNKNOWN` only when the disk its
-  source names has left the system, not when another has (statbtrfs tells). A btrfs `/` that the kernel mounted itself, with
-  the source `/dev/root`, has a row only with `-P`, so a full one passes.
-- Why: statblk tells a mount's disk by the mount's device number, and btrfs's is no disk's.
-- Revisit when: the next version.
-
-### A redundant md array that has dropped a disk reads healthy
-- Kind: deferred
-- What the operator sees: a disk of a RAID 1, 5, 6 or 10 leaves the system, and mdadm's udev rule takes it out of the array:
-  the disk has no row any more, the array's `SMART` is blank as ever, and `--check` exits 0 where the rest is healthy.
-  `mdadm --monitor` reports it. As in 1.72.
-- Why: the array keeps no link to a disk it has dropped. `/sys/block/mdN/md/degraded` counts them, and statblk does not
-  read it yet.
-- Revisit when: the next version.
-
 ### A multipath disk with no path left may read healthy
 - Kind: deferred
 - What the operator sees: not measured. Where every path of a multipath disk is gone, the row of what is mounted on it

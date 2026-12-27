@@ -101,3 +101,9 @@ entries go last, in the same commit as the change:
 - Why we had to change: started by a program that ignores SIGCHLD, statblk ignores it too, and the kernel drops the exit status of each command it runs: every one that ran counted as exit 0. A failed `lsblk`, `mount` or `diskutil` was not named, and `statblk --check` with a pattern printed nothing and exited 0 (run with a stand-in `lsblk`).
 - Original design was wrong because: it took the signals for being at their defaults, and they are what the parent left.
 - Lesson: a program that reads exit statuses sets SIGCHLD to its default as its first step. Do it in the program, not in a library, whose caller may use the signal.
+
+## 2026-12-27 statblk 1.74: what is made of several disks is asked how many it lacks
+- Changed: on Linux a redundant md array whose `md/degraded` is not 0, a mounted btrfs one of whose `devinfo/*/missing` in `/sys/fs/btrfs` is 1, and what lies on such an array read `SMART` `DEGRADED`, and `--check` exits 1. A disk that left the system under a mounted btrfs (its link in the filesystem's `devices` leads nowhere) has a row, `UNKNOWN`, exit 3, whichever disk the mount's source names. A btrfs mount whose source is no device's name goes to a device of the one btrfs in sysfs that no mount names. `lost_disks()` returns `{device: what SMART says}` where it returned a set.
+- Why we had to change: 1.73 gave a dead disk's filesystem a row by looking for what is missing among what the mounts and `slaves` name. An array drops the name of a dead disk as mdadm's rule takes it out, and a btrfs mounted `-o degraded` never had one, so both read healthy for as long as they ran without redundancy.
+- Original design was wrong because: it looked at the parts still listed, each of them healthy, and took the whole for healthy.
+- Lesson: a check of something made of several parts asks the thing itself how many it lacks; the list of its parts holds only those that are there.

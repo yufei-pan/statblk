@@ -27,11 +27,13 @@ def _smartctl_call_through_a_faked_run_command(monkeypatch):
 @pytest.fixture(autouse=True)
 def _the_hosts_device_numbers_are_not_the_tests(request, monkeypatch):
     """A test's mountinfo has numbers like 8:1, which the machine that runs the tests may have too: /sys/dev/block is
-    empty for them, so a mount belongs to its source's name unless a test gives its own (test_mount_devices.py)."""
+    empty for them, so a mount belongs to its source's name unless a test gives its own (test_mount_devices.py). So is
+    /sys/fs/btrfs, which a container has from its host."""
     if request.node.get_closest_marker("live") or request.node.get_closest_marker("live_strict"):
         return
     import statblk
     monkeypatch.setattr(statblk, "SYS_DEV_BLOCK", "/nonexistent/sys/dev/block", raising=False)
+    monkeypatch.setattr(statblk, "SYS_FS_BTRFS", "/nonexistent/sys/fs/btrfs", raising=False)
 
 
 @pytest.fixture

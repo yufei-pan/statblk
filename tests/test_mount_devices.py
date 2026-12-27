@@ -260,3 +260,121 @@ def test_best_only_takes_a_mount_point_that_leads_to_the_filesystem(monkeypatch,
                 numbers=(("8:1", "sda1"), ("8:17", "sdb1")))
     use = lambda path, **k: FULL if path == "/srv/export/data" else (1000, 400, 600)  # noqa: E731
     assert _run(monkeypatch, capsys, ["--check", "-B", "-t", "2"], run, usage=use) == (1, ["sdb1"], "T\n", "")
+
+
+def _btrfs(monkeypatch, tmp_path, *filesystems):
+    """/sys/fs/btrfs with these: ({device: whether it is there}, how many it was mounted without). The links lead where sysfs's do."""
+    top = tmp_path / "sys" / "fs" / "btrfs"
+    (top / "features").mkdir(parents=True)
+    for number, (devices, missing) in enumerate(filesystems):
+        folder = top / ("0000000%d-0000-4000-8000-000000000000" % number)
+        (folder / "devices").mkdir(parents=True)
+        for name, there in devices.items():
+            target = tmp_path / "sys" / "devices" / name
+            if there:
+                target.mkdir(parents=True, exist_ok=True)
+            (folder / "devices" / name).symlink_to("../../../../devices/" + name)
+        for devid in range(1, len(devices) + missing + 1):
+            (folder / "devinfo" / str(devid)).mkdir(parents=True)
+            (folder / "devinfo" / str(devid) / "missing").write_text("%d\n" % (devid > len(devices)))
+    monkeypatch.setattr(statblk, "SYS_FS_BTRFS", str(top), raising=False)
+
+
+BTRFS = "120 99 0:41 / /data rw,relatime - btrfs %s rw,space_cache=v2,subvolid=5,subvol=/\n"
+
+
+@pytest.mark.parametrize("argv", [[], ["-P"], ["-M"], ["-A"], ["-F"], ["-D", "sdzz"], ["data"]], ids=" ".join)
+@pytest.mark.parametrize("source, devices", [
+    ("/dev/sdb1", {"sdb1": True, "sdzz1": False}),  # up to 1.73 only the disk the source names was looked at
+    ("/dev/sdzz1", {"sdb1": True, "sdzz1": False}),
+], ids=["another disk", "the source's disk"])
+def test_a_btrfs_that_lost_one_of_its_disks_has_a_row_for_it(monkeypatch, capsys, tmp_path, argv, source, devices):
+    run = _host(monkeypatch, tmp_path, ROOT + BTRFS % source)
+    _btrfs(monkeypatch, tmp_path, (devices, 0))
+    assert _run(monkeypatch, capsys, ["--check", "-t", "2"] + argv, run) == (3, ["sdzz1"], "T\n", "")
+    if argv:
+        return
+    _code, [table], _out, _err = _run_tables(monkeypatch, capsys, ["-t", "2", "-o", "NAME,FSTYPE,FSUSE%,MOUNTPOINT,SMART"], run)
+    assert ["sdzz1", "btrfs", "35%", "/data", "UNKNOWN"] in table
+    if source == "/dev/sdb1":
+        assert ["sdb1", "btrfs", "35%", "/data", "OK"] in table
+
+
+@pytest.mark.parametrize("source", ["/dev/root", "/dev/mapper/vg-oldname", "<missing\\040disk>"])
+def test_a_btrfs_whose_source_is_no_device_has_the_row_of_a_disk_it_is_on(monkeypatch, capsys, tmp_path, source):
+    # /dev/root: the kernel mounted it itself. An LV renamed since. A kernel (from 7.0's sources) that took the first disk
+    # for missing. Up to 1.73 it had a row with -P only, so a full one exited 0.
+    run = _host(monkeypatch, tmp_path, ROOT + BTRFS % source)
+    _btrfs(monkeypatch, tmp_path, ({"sdb1": True}, 0))
+    assert _run(monkeypatch, capsys, ["--check", "-t", "2", "-D", "sdb"], run, usage=FULL) == (1, ["sdb1"], "T\n", "")
+    _code, [table], _out, _err = _run_tables(monkeypatch, capsys, ["-P", "-t", "2", "-o", "NAME,MOUNTPOINT"], run)
+    assert table[1:] == [["sda", ""], ["sda1", "/"], ["sdb", ""], ["sdb1", "/data"]]  # one row, not a second one under its source
+
+
+@pytest.mark.parametrize("filesystems", [
+    [({"sdb1": True}, 0), ({"dm-7": True}, 0)],  # one of them mounted by another namespace (a container host's)
+    [({"sda1": True}, 0)],  # named: not the one
+    [],  # a kernel that lists no devices there, a container without /sys
+], ids=["two without a name", "none without a name", "nothing"])
+def test_a_btrfs_that_nothing_tells_apart_stays_under_its_source(monkeypatch, capsys, tmp_path, filesystems):
+    mountinfo = (BTRFS % "/dev/sda1").replace("/data", "/").replace("0:41", "0:40") + BTRFS % "/dev/root"
+    run = _host(monkeypatch, tmp_path, mountinfo)
+    _btrfs(monkeypatch, tmp_path, *filesystems)
+    assert set(statblk.parseMount()) == {"/dev/sda1", "/dev/root"}
+    assert _run(monkeypatch, capsys, ["--check", "-t", "2"], run) == (0, [], "", "")
+
+
+@pytest.mark.parametrize("failing, cell", [("/dev/none", "DEGRADED"), ("/dev/sdb", "FAILED!")], ids=["disk OK", "disk failing"])
+def test_a_btrfs_mounted_without_one_of_its_devices_is_degraded(monkeypatch, capsys, tmp_path, failing, cell):
+    # `mount -o degraded`, as after a reboot without the dead disk: nothing but the filesystem knows of that one.
+    run = _host(monkeypatch, tmp_path, ROOT + BTRFS % "/dev/sdb1", failing=failing)
+    _btrfs(monkeypatch, tmp_path, ({"sdb1": True}, 1))
+    names = ["sdb1"] if failing == "/dev/none" else ["sdb", "sdb1"]
+    assert _run(monkeypatch, capsys, ["--check", "-t", "2"], run) == (1, names, "T\n", "")
+    _code, [table], _out, _err = _run_tables(monkeypatch, capsys, ["-t", "2", "-o", "NAME,SMART"], run)
+    assert ["sdb1", cell] in table
+
+
+@pytest.mark.parametrize("degraded, missing_slave, expected", [
+    ("0\n", False, (0, [], "", "")),
+    ("1\n", False, (1, ["md0", "md0p1", "dm-0"], "T\n", "")),  # mdadm took the disk out as it left, or it failed and is in it still
+    ("1\n", True, (1, ["md0", "md0p1", "dm-0"], "T\n", "")),  # before mdadm did
+    (None, False, (0, [], "", "")),  # RAID 0 and linear have no such file
+    (None, True, (3, ["md0", "md0p1", "dm-0"], "T\n", "")),
+], ids=["whole", "degraded", "degraded, its link there", "not redundant", "not redundant, its disk gone"])
+def test_an_array_that_runs_without_one_of_its_disks_is_degraded(monkeypatch, capsys, tmp_path, degraded, missing_slave, expected):
+    # LVM on a partition of a RAID 1: md0's own row, md0p1's and the volume's say so, so that -M and a pattern do too
+    line = "90 40 253:0 / /scratch rw,relatime shared:73 - xfs /dev/mapper/vg-scratch rw,attr2,inode64,noquota\n"
+    run = _host(monkeypatch, tmp_path, ROOT + line, numbers=(("8:1", "sda1"), ("253:0", "dm-0")))
+    listed = ["/dev/sda", "/dev/sda1", "/dev/sdb", "/dev/sdb1", "/dev/md0", "/dev/md0p1", "/dev/dm-0"]
+    monkeypatch.setattr(statblk, "get_blocks", lambda: listed)
+    monkeypatch.setattr(statblk, "is_block_device", lambda p: p in listed)
+    monkeypatch.setattr(statblk, "get_partition_parent_name", lambda p: {"/dev/md0p1": "/dev/md0", "/dev/sda1": "/dev/sda",
+                                                                         "/dev/sdb1": "/dev/sdb"}.get(p, p))
+    monkeypatch.setattr(statblk, "has_sysfs_device", lambda disk: disk.startswith("/dev/sd"))
+    devices = tmp_path / "sys" / "class" / "block"
+    for name in ("sdb1", "md0p1", "md0/slaves", "md0/md", "dm-0/slaves"):
+        (devices / name).mkdir(parents=True)
+    (devices / "dm-0" / "slaves" / "md0p1").symlink_to(str(devices / "md0p1"))
+    (devices / "md0" / "slaves" / "sdb1").symlink_to(str(devices / "sdb1"))
+    if missing_slave:
+        (devices / "md0" / "slaves" / "sdzz1").symlink_to(str(devices / "sdzz1"))
+    if degraded:
+        (devices / "md0" / "md" / "degraded").write_text(degraded)
+    redirect_sys_class_block(tmp_path, monkeypatch)
+    code, names, out, err = _run(monkeypatch, capsys, ["--check", "-t", "2"], run)
+    assert (code, sorted(names), out, err) == (expected[0], sorted(expected[1]), expected[2], expected[3])
+    assert _run(monkeypatch, capsys, ["--check", "-M", "-t", "2"], run) == (
+        expected if not expected[0] else (expected[0], ["dm-0"], "T\n", ""))
+
+
+def test_a_volume_on_a_degraded_array_and_a_lost_disk_reads_the_problem(monkeypatch, tmp_path):
+    devices = tmp_path / "sys" / "class" / "block"
+    for name in ("dm-0/slaves", "md0/md"):
+        (devices / name).mkdir(parents=True)
+    (devices / "md0" / "md" / "degraded").write_text("1\n")
+    (devices / "dm-0" / "slaves" / "md0").symlink_to(str(devices / "md0"))
+    (devices / "dm-0" / "slaves" / "sdzz1").symlink_to(str(devices / "sdzz1"))
+    monkeypatch.setattr(statblk, "get_partition_parent_name", lambda p: p)
+    redirect_sys_class_block(tmp_path, monkeypatch)
+    assert statblk.lost_disks({}, ["/dev/md0", "/dev/dm-0"]) == {"/dev/md0": "DEGRADED", "/dev/dm-0": "DEGRADED"}

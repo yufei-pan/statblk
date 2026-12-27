@@ -332,6 +332,7 @@ MOUNT_PATH = find_command("mount") or "mount"
 IS_DARWIN = (sys.platform == "darwin")
 MOUNTINFO_PATH = '/proc/self/mountinfo'
 SYS_DEV_BLOCK = '/sys/dev/block'  # a link to its device for each block device, named by its number (major:minor)
+SYS_FS_BTRFS = '/sys/fs/btrfs'  # a folder for each mounted btrfs, with links to its devices
 _DEBUG_MODE = False
 LSBLK_PAIR_RE = re.compile(r'(\w+)="([^"]*)"')
 # Output columns that come (at least partly) from the lsblk call on Linux.
@@ -802,30 +803,84 @@ def covered_mounts(lines):
 			reached[mount] = way
 	return {mount for mount, (parent, point) in mounts.items() if not reached[mount] or (point != '/' and (mount, point) in places)}
 
+def btrfs_filesystems():
+	"""(devices, missing) for each mounted btrfs, also one mounted in another namespace only, as sysfs has them. devices: {name:
+	whether it is there}, False for one that left the system while the filesystem was using it, whose link leads nowhere.
+	missing: True for a filesystem that runs without one of its devices (mount -o degraded), which has no name any more; Linux 5.6
+	and later tell."""
+	filesystems = []
+	try:
+		folders = [os.path.join(SYS_FS_BTRFS, name) for name in os.listdir(SYS_FS_BTRFS)]
+	except OSError:
+		return filesystems
+	for folder in folders:
+		links, infos = os.path.join(folder, 'devices'), os.path.join(folder, 'devinfo')
+		try:
+			devices = {name: os.path.exists(os.path.join(links, name)) for name in os.listdir(links)}
+			ids = os.listdir(infos) if os.path.isdir(infos) else []
+		except OSError:
+			continue  # not a filesystem's (features), or unmounted since
+		if devices:
+			filesystems.append((devices, any(read_int(os.path.join(infos, name, 'missing')) for name in ids)))
+	return filesystems
+
+def place_btrfs(mount_table):
+	"""Set right in mount_table (parseMount) what a btrfs's line does not say, as its number is no disk's and its source is one
+	name: that name may be no device's (/dev/root, which a kernel that mounts its root itself writes; an LV renamed since; the
+	host's /dev/mapper name in a container), and it stands for every disk of the filesystem.
+	- The mounts under such a name go to a device of the btrfs that no mount names, where there is one of each: with more,
+	  nothing says which is whose.
+	- A disk that has left the system gets the mounts of its filesystem, so it has a row (lost_disks)."""
+	filesystems = [devices for devices, _missing in btrfs_filesystems()]
+	names = {name for devices in filesystems for name in devices}
+	nameless = [source for source, entries in mount_table.items() if entries[0].FSTYPE == 'btrfs' and os.path.basename(source) not in names
+		and not os.path.exists(os.path.join('/sys/class/block', os.path.basename(source)))]
+	unnamed = [devices for devices in filesystems if not any('/dev/' + name in mount_table for name in devices)]
+	if len(nameless) == len(unnamed) == 1:
+		device = min(unnamed[0], key=lambda name: (not unnamed[0][name], natural_sort_key(name)))
+		mount_table['/dev/' + device] = mount_table.pop(nameless[0])
+	for devices in filesystems:
+		mounted = ['/dev/' + name for name in devices if '/dev/' + name in mount_table]
+		for name, there in devices.items():
+			if mounted and not there and '/dev/' + name not in mounted:
+				mount_table['/dev/' + name] = mount_table[mounted[0]]
+
 def lost_disks(mount_table, block_devices):
-	"""The devices whose disk has left the system (a dead NVMe controller, a drive its HBA dropped, a pulled USB disk).
+	"""{device: what SMART says of it} for each device that a disk is gone from. UNKNOWN: a disk left the system while the device was
+	using it (a dead NVMe controller, a drive its HBA dropped, a pulled USB disk):
 	- A device of mount_table (parseMount) that the kernel says a disk holds, and that neither sysfs (block_devices:
 	  get_blocks) nor /dev has. Not one with a /dev node that sysfs does not list (GPFS's), nor one whose source is not
-	  directly in /dev (/dev/mapper's devices stay while they are mounted), nor btrfs's /dev/root: a kernel that mounts its
-	  root itself writes that, and btrfs's number does not say which disk it is.
-	- A device-mapper or md device (LVM, LUKS, RAID) that holds one, or holds a device that does: it stays, and so does its
-	  link to the disk in /sys/class/block/<device>/slaves, which then leads nowhere. (An md array that has dropped the disk,
-	  as mdadm's udev rule makes a redundant one do, has no such link.)
+	  directly in /dev (/dev/mapper's devices stay while they are mounted), nor btrfs's /dev/root (see place_btrfs).
+	- A device-mapper or md device (LVM, LUKS, RAID) on such a disk: it stays, and so does its link to the disk in
+	  /sys/class/block/<device>/slaves, which then leads nowhere.
+	DEGRADED: it runs without one of its disks, and the kernel says so. A redundant md array, whichever way the disk went (it failed,
+	it was not there at the start, mdadm's udev rule took it out as it left), until a new one is rebuilt; and a btrfs of
+	mount_table that is mounted without one of its devices.
+	A device that holds one of these through others reads as it does, DEGRADED first.
 	Empty where sysfs lists no device at all (a container without it): it was not asked, so it did not say that one is gone."""
 	if not block_devices:
-		return set()
-	lost = {device for device, entries in mount_table.items()
+		return {}
+	lost = {device: 'UNKNOWN' for device, entries in mount_table.items()
 		if any(entry.DEV is not None or (entry.FSTYPE == 'btrfs' and device != '/dev/root') for entry in entries)
 		and os.path.dirname(device) == '/dev' and device not in block_devices and not os.path.exists(device)}
 	@functools.lru_cache(maxsize=None)  # each device once: with 50 volumes over 200 LUNs of 4 paths each refresh took 4 s without it
-	def holds_lost(device):
+	def state(device):
 		disk = get_partition_parent_name(device) or device  # a partition (md0p1) has no slaves of its own
-		slaves = os.path.join('/sys/class/block', os.path.basename(disk), 'slaves')
+		sysfs = os.path.join('/sys/class/block', os.path.basename(disk))
+		if read_int(os.path.join(sysfs, 'md', 'degraded')) > 0:  # how many it lacks; no such file: not redundant, or no array
+			return 'DEGRADED'
+		slaves = os.path.join(sysfs, 'slaves')
 		try:
-			return any(not os.path.exists(os.path.join(slaves, name)) or holds_lost('/dev/' + name) for name in os.listdir(slaves))
+			states = [state('/dev/' + name) if os.path.exists(os.path.join(slaves, name)) else 'UNKNOWN' for name in os.listdir(slaves)]
 		except OSError:
-			return False  # macOS
-	lost.update(device for device in block_devices if holds_lost(device))
+			return ''  # macOS
+		return min(filter(None, states), default='')  # DEGRADED sorts first
+	lost.update((device, state(device)) for device in block_devices if state(device))
+	for devices, missing in btrfs_filesystems():
+		if missing:
+			for device in ('/dev/' + name for name in devices):
+				if device in mount_table:
+					lost.setdefault(device, 'DEGRADED')
 	return lost
 
 def _real_device(source):
@@ -894,6 +949,7 @@ def parseMount(timeout=0, unanswered=None):
 		debug_exc('parseMount', e)
 		if unanswered is not None:
 			unanswered['mount'] = None
+	place_btrfs(mount_table)
 	return mount_table
 
 def get_blocks():
@@ -1400,7 +1456,8 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 	FSUSE% N/A.
 
 	A mounted filesystem whose disk has left the system (lost_disks) has its row too, with SMART UNKNOWN: its FSUSE% is
-	what the kernel remembers. A volume on such a disk reads UNKNOWN too.
+	what the kernel remembers. A volume on such a disk reads UNKNOWN too, and a redundant array or a btrfs that runs without one of
+	its disks DEGRADED, where its own disk's SMART says nothing worse.
 
 	smartctl starts only on the disks of the rows that survive the filters known before the starts: -M, a -D pattern, -v
 	with no pattern and, for an unmounted device, -A's idle and (on Linux, without show_zero_size_devices) a size of 0
@@ -1441,7 +1498,7 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 	# starts (its --timeout, or with no limit at -t 0), so none is left running when the refresh ends but a stuck one.
 	mount_table = parseMount(timeout, unanswered=unanswered)
 	lost = lost_disks(mount_table, block_devices)
-	target_devices = set(block_devices) | lost
+	target_devices = set(block_devices).union(lost)
 	if pseudo:
 		target_devices.update(mount_table.keys())
 	if filter_patterns and match_devname_only:
@@ -1559,9 +1616,7 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 					device_properties['DISCARD'] = read_discard_support(parent_sysfs_path)
 		# SMART is the whole disk's: a partition with no /dev node of its own reads its disk's when the disk's node is here
 		disk = smart_disks.get(device_name)
-		if device_name in lost:
-			device_properties['SMART'] = 'UNKNOWN'
-		elif disk:
+		if disk:
 			if disk in smart_infos:
 				if disk not in smart_status:
 					smart_info_obj = smart_infos[disk]
@@ -1579,8 +1634,10 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 				device_properties['SMART'] = 'NO SMARTCTL'
 		elif 'SMART' in output_fields_set and listed and has_sysfs_device(parent_name or device_name):
 			# a hardware disk that sysfs lists but this system has no /dev node for, nor for its disk (a container that
-			# sees the host's /sys): its SMART can't be read, and a blank would count as healthy (as in lost, above)
+			# sees the host's /sys): its SMART can't be read, and a blank would count as healthy
 			device_properties['SMART'] = 'UNKNOWN'
+		if device_name in lost and device_properties['SMART'] in SMART_HEALTHY + SMART_UNKNOWN:
+			device_properties['SMART'] = lost[device_name]
 		# -A drops a device only on throughput read as none (one not read, as on macOS, is not idle), and keeps a mount
 		# of it that failed, below
 		idle = False
@@ -1720,7 +1777,7 @@ def check_rows(rows, max_use):
 	"""Return (rows to report, exit status) for --check.
 
 	A problem (status 1) is SMART that isn't healthy or unknown (FAILED!,
-	vendor failure text, a hung smartctl), FSUSE% at or above max_use, or a
+	vendor failure text, a hung smartctl, DEGRADED), FSUSE% at or above max_use, or a
 	mount that timed out. Otherwise SMART that couldn't be read, or a mount
 	whose use statvfs failed to read (FSUSE% ERROR), is reported (status 3),
 	since a blank result would hide that it wasn't checked.
