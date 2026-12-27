@@ -180,6 +180,7 @@ Uses `diskutil` and `mount`, found in `/usr/sbin` and `/sbin` too when `PATH` la
 - **`--check` exits 1 where 1.74 exited 0** (Linux):
   - an ext4 in which the kernel has found an error since its last `e2fsck`, read-only since then or not (`SMART` is `FS ERRORS`, a new value). The kernel's count is on the disk, so an old error counts too, until `e2fsck -f` has gone over the filesystem (not mounted; `/` at a boot that checks it). `-x SMART` leaves it out, with all that `SMART` says.
 - **Exit 1 where 1.74 exited 3** (Linux): such an ext4 whose disk has left the system, or gives no SMART.
+- **No longer exit 1 or 3** (CentOS 7's kernel): where it has two mounts at one place, a path reaches the first; the second one's `FSUSE%` is `N/A` now, and was the first one's.
 
 ## Upgrading to 1.74 from 1.73
 

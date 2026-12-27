@@ -819,19 +819,22 @@ def covered_mounts(lines):
 
 	The kernel walks a path folder by folder, and goes on in what is mounted on each. So a mount is reached where its parent is,
 	where the parent has no other mount on a folder on the way, and where nothing is mounted on the mount itself. What is mounted
-	over / is never reached, and covers nothing: a path starts at the root, and looks at no mount there.
+	over / is never reached, and covers nothing: a path starts at the root, and looks at no mount there. CentOS 7's kernel can have two
+	at one place (one that propagates under another): a path reaches the first.
 
 	>>> root, data, below, over = '20 1 8:1 / / rw', '21 20 8:2 / /a rw', '22 21 8:3 / /a/b rw', '23 20 8:4 / /c/d rw'
 	>>> covered_mounts([root, data, below, over])
 	set()
 	>>> sorted(covered_mounts([root, data, below, over, '24 21 0:9 / /a rw', '25 20 0:9 / /c rw']))  # over /a, and over /c
 	['21', '22', '23']
+	>>> sorted(covered_mounts([root, data, '26 20 0:9 / /a rw', '27 26 8:3 / /a/b rw']))  # two at /a, and one on the second
+	['26', '27']
 	"""
 	mounts = {}
 	for line in lines:
 		mount, parent, _number, _root, point = (line.split(' ', 5) + [''] * 5)[:5]
 		mounts[mount] = (None if parent == mount else parent, point)  # (the first root of all is its own parent)
-	places = set(mounts.values())
+	places = {place: mount for mount, place in reversed(list(mounts.items()))}  # (the first at each)
 	# Those below another mount of the same parent: sorted, they follow it. (No look at each folder on the way: the kernel sets no
 	# limit to a path here, and one 100,000 folders deep took 17 s.)
 	below, top = set(), ('', '')
@@ -852,7 +855,7 @@ def covered_mounts(lines):
 		way = reached.get(mount, True)
 		for mount in reversed(chain):
 			parent, point = mounts[mount]
-			way = parent not in mounts if point == '/' else way and (parent, point + '/') not in below
+			way = parent not in mounts if point == '/' else way and (parent, point + '/') not in below and places[parent, point] == mount
 			reached[mount] = way
 	return {mount for mount, (parent, point) in mounts.items() if not reached[mount] or (point != '/' and (mount, point) in places)}
 

@@ -247,6 +247,23 @@ def test_covered_mounts_are_those_the_kernel_does_not_reach():
     assert statblk.covered_mounts(alike) == {"4", "6", "7"}
 
 
+def test_of_two_mounts_at_one_place_a_path_reaches_the_first(monkeypatch, capsys, tmp_path):
+    # As CentOS 7's kernel listed them, but for the names, where a tree propagates under a mount and its root is itself mounted over:
+    # /a/x led to sdb1's filesystem, and sdb2's row had its use too. (Later kernels put the one on the other.)
+    lines = ("89 95 0:40 / /a/x rw,relatime - btrfs /dev/sdb1 rw,seclabel\n"
+             "93 100 0:43 / /m/x rw,relatime shared:69 - tmpfs under rw,seclabel\n"
+             "94 93 0:44 / /m/x rw,relatime shared:70 - btrfs /dev/sdb2 rw,seclabel\n"
+             "95 100 0:43 / /a/x rw,relatime master:69 - tmpfs under rw,seclabel\n"
+             "96 95 0:44 / /a/x rw,relatime master:70 - btrfs /dev/sdb2 rw,seclabel\n")
+    run = _host(monkeypatch, tmp_path, ROOT + lines)
+    monkeypatch.setattr(statblk, "get_blocks", lambda: ["/dev/sda", "/dev/sda1", "/dev/sdb", "/dev/sdb1", "/dev/sdb2"])
+    use = lambda path, **k: FULL if path == "/a/x" else (1000, 400, 600)  # noqa: E731
+    assert _run(monkeypatch, capsys, ["--check", "-t", "2"], run, usage=use) == (1, ["sdb1"], "T\n", "")
+    _code, [table], _out, _err = _run_tables(monkeypatch, capsys, ["-P", "-t", "2", "-o", "NAME,FSUSE%,MOUNTPOINT"], run, usage=use)
+    assert sorted(row for row in table if "x" in row[2]) == [
+        ["sdb1", "96%", "/a/x"], ["sdb2", "40%", "/m/x"], ["sdb2", "N/A", "/a/x"], ["under", "N/A", "/a/x"], ["under", "N/A", "/m/x"]]
+
+
 def test_a_mount_point_very_far_down_takes_no_time():
     # The kernel lists a path of any length. The time is this process's own, so a loaded host adds none.
     deep = "/a" * 100000
