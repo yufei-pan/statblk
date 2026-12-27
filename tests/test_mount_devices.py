@@ -3,6 +3,7 @@
 test_check_real's: sda1 is mounted at /, sdb is healthy too unless a case says so."""
 import errno
 import os
+import time
 import types
 
 import pytest
@@ -103,8 +104,8 @@ def _numbers_and_use(monkeypatch, devices):
 
 
 def test_a_path_with_nothing_there_is_a_covered_mount_only_where_a_disk_holds_the_mount(tmp_path):
-    gone = str(tmp_path / "gone")
-    with pytest.raises(statblk.CoveredMount):
+    gone = str(tmp_path / "gone\x1b[2J")
+    with pytest.raises(statblk.CoveredMount, match=r"gone\\x1b\[2J'$"):  # quoted: it goes to --debug
         statblk.get_statvfs_use_size(gone, dev=os.makedev(8, 17))
     with pytest.raises(FileNotFoundError):  # btrfs, a network mount: nothing says whose the path was
         statblk.get_statvfs_use_size(gone)
@@ -225,6 +226,49 @@ def test_covered_mounts_are_those_the_kernel_does_not_reach():
     # a unit that mounts the same thing again every hour, for a year
     pile = ["%d %d 0:9 / /a rw - tmpfs t rw\n" % (n, n - 1) for n in range(1, 8761)]
     assert statblk.covered_mounts(pile) == {str(n) for n in range(1, 8760)}
+
+
+def test_a_mount_point_very_far_down_takes_no_time():
+    # The kernel lists a path of any length. The time is this process's own, so a loaded host adds none.
+    deep = "/a" * 100000
+    lines = [ROOT] + ["%d 100 0:9 / %s rw - tmpfs t rw\n" % (n, point) for n, point in ((101, deep), (102, deep[:-2]))]
+    started = time.process_time()
+    assert statblk.covered_mounts(lines) == {"101"}
+    assert time.process_time() - started < 5
+
+
+def test_debug_quotes_the_mount_point(monkeypatch, capsys, tmp_path):
+    lines = "120 99 0:41 / /srv/\x1b[2J rw - tmpfs a rw\n" "130 120 0:42 / /srv/\x1b[2J rw - tmpfs b rw\n"
+    run = _host(monkeypatch, tmp_path, ROOT + lines)
+    monkeypatch.setattr(statblk, "_DEBUG_MODE", False)  # --debug sets it for good
+    _code, _names, _out, err = _run(monkeypatch, capsys, ["-P", "-t", "2", "--debug"], run)
+    assert "mounted over '/srv/\\x1b[2J'" in err
+    assert "\x1b" not in err
+
+
+@pytest.mark.parametrize("maker, name", [(0, "sdb1"), (os.getuid(), "sdb1"), (os.getuid() + 1, "fuse.fuse2fs#/dev/sdb1")],
+                         ids=["root", "this user", "another user"])
+def test_a_fuse_mount_is_its_sources_where_root_or_this_user_made_it(monkeypatch, capsys, tmp_path, maker, name):
+    run = _host(monkeypatch, tmp_path, ROOT + "120 99 0:41 / /m rw - fuse.fuse2fs /dev/sdb1 rw,user_id=%d,group_id=100\n" % maker)
+    _code, [table], _out, _err = _run_tables(monkeypatch, capsys, ["-P", "-t", "2", "-o", "NAME,MOUNTPOINT"], run)
+    assert [row for row in table if row[0] in ("sdb1", name)] == ([["sdb1", ""]] if name != "sdb1" else []) + [[name, "/m"]]
+
+
+@pytest.mark.parametrize("line, sources, argv, expected", [
+    ("", ["/dev/sdb", "/dev/sdb1"], [], (1, ["sdb", "sdb1"], "T\n", "")),
+    ("120 99 8:17 / /data rw - ext4 /dev/sdb1 rw\n", ["/dev/sdb1"], ["-B"], (1, ["sdb1"], "T\n", "")),
+    ("120 99 0:41 / /data rw - btrfs /dev/root rw\n", ["/dev/sdb1"], [], (1, ["sdb1"], "T\n", "")),
+    ("120 99 0:41 / /data rw - btrfs /dev/sdb1 rw\n", ["/dev/sdzz1"], [], (3, ["sdzz1"], "T\n", "")),
+], ids=["a failing disk", "a full one, -B", "a full btrfs on /dev/root", "a btrfs that lost a disk"])
+def test_another_users_fuse_mount_leaves_each_devices_rows_as_they_are(monkeypatch, capsys, tmp_path, line, sources, argv, expected):
+    fuse = "".join("20%d 99 0:5%d / /m%d rw - fuse.x %s rw,user_id=%d,group_id=100\n" % (n, n, n, source, os.getuid() + 1)
+                   for n, source in enumerate(sources))
+    run = _host(monkeypatch, tmp_path, ROOT + line + fuse, numbers=(("8:1", "sda1"), ("8:17", "sdb1")),
+                failing="/dev/none" if line else "/dev/sdb")
+    _btrfs(monkeypatch, tmp_path, ({"sdb1": True, "sdzz1": False} if "/dev/sdzz1" in sources else {"sdb1": True}, 0))
+    use = {"/": (1000, 400, 600), "/data": FULL if expected[0] == 1 else (1000, 400, 600)}
+    assert _run(monkeypatch, capsys, ["--check", "-t", "2"] + argv, run,
+                usage=lambda path, **k: use.get(path, (0, 0, 0))) == expected  # (a mount that this user may not look into has no size)
 
 
 @pytest.mark.parametrize("over", [

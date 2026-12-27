@@ -762,6 +762,7 @@ def test_dm_devices_shown_by_mapper_name(tmp_path, monkeypatch):
     full = statblk.get_drives_info(output="NAME", full=True, timeout=2)
     assert [r[0] for r in short[1:]] == ["pve-root", "sda1"]
     assert [r[0] for r in full[1:]] == ["/dev/mapper/pve-root", "/dev/sda1"]
+    assert statblk.get_mapper_path("nas:/vol/dm-1") == "nas:/vol/dm-1"  # a share, not the device
 
 
 def test_devname_filter_matches_mapper_name(tmp_path, monkeypatch):

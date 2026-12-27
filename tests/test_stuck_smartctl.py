@@ -104,12 +104,13 @@ def test_no_cmdline_read_for_other_processes(tmp_path, monkeypatch):
     make_proc_process(tmp_path, 41, ["dd", "of=/dev/sda"], age=30, comm="dd")
     make_proc_process(tmp_path, 42, ["smartctl", "-H", "/dev/sdb"], age=30)
     make_proc_process(tmp_path, 43, ["smartctl", "-H", "/dev/sdc"], age=1)
+    make_proc_process(tmp_path, 44, ["smartctl", "-H", "/dev/sdd"], age=30, uids=(os.getuid() + 1, os.getuid() + 1))
     opened = []
     real_read_text = statblk.read_text
     monkeypatch.setattr(statblk, "read_text", lambda path: opened.append(path) or real_read_text(path))
     assert statblk.find_stuck_smartctl(2, proc=str(tmp_path)) == {"/dev/sdb"}
     cmdlines = [p for p in opened if p.endswith("/cmdline")]
-    assert cmdlines == [str(tmp_path / "42" / "cmdline")]  # not 41, and not the young 43
+    assert cmdlines == [str(tmp_path / "42" / "cmdline")]  # not 41, not the young 43, and not another user's 44
 
 
 def test_age_comes_from_boot_clock_not_proc_uptime(tmp_path):
@@ -118,9 +119,10 @@ def test_age_comes_from_boot_clock_not_proc_uptime(tmp_path):
     assert statblk.find_stuck_smartctl(2, proc=str(tmp_path)) == {"/dev/sda"}
 
 
-@pytest.mark.parametrize("uids, found", [((0, 0), True), ((1234, 1234), True), ((4321, 4321), False), ((4321, 0), False),
-                                         (None, False)],
-                         ids=["root", "this user", "another", "another real user", "no status"])
+@pytest.mark.parametrize("uids, found", [((0, 0), True), ((1234, 1234), True), ((1234, 0), True), ((4321, 4321), False),
+                                         ((4321, 0), False), ((0, 4321), False), (None, False)],
+                         ids=["root", "this user", "this user, setuid", "another", "another real user", "another effective user",
+                              "no status"])
 def test_a_smartctl_counts_where_root_or_this_user_runs_it(tmp_path, monkeypatch, uids, found):
     monkeypatch.setattr(statblk.os, "getuid", lambda: 1234)
     d = make_proc_process(tmp_path, 41, ["/usr/sbin/smartctl", "-H", "/dev/sda"], age=30, uids=uids or (0, 0))

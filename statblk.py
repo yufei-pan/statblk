@@ -612,7 +612,7 @@ def _statvfs(mountpoint, dev, whole=False):
 	except FileNotFoundError:
 		if dev is None:
 			raise
-	raise CoveredMount(f"another filesystem, or nothing, is at {mountpoint}")
+	raise CoveredMount(f"another filesystem, or nothing, is at {mountpoint!r}")
 
 def _statvfs_with_timeout(mountpoint, timeout, dev=None, whole=False):
 	"""_statvfs that gives up after `timeout` seconds (dead NFS/CIFS server).
@@ -776,11 +776,14 @@ def parse_mountinfo_line(line):
 	"""Parse one /proc/self/mountinfo line into (device, MountEntry). The device is the one the kernel has under the line's
 	device number, and the source's name only where the number is no disk's: major 0 (btrfs has numbers of its own, as NFS
 	and tmpfs do), or a disk that has left the system (lost_disks). The name alone can be one no device has: a kernel that
-	mounts its root itself writes /dev/root.
+	mounts its root itself writes /dev/root. A FUSE mount's is what its maker called it (user_id), so one under /dev means a device
+	where root or this user made the mount.
 
 	>>> dev, ent = parse_mountinfo_line('998 997 0:34 /root / rw,relatime - btrfs /dev/sda3 rw')
 	>>> dev, ent.MOUNTPOINT, ent.FSTYPE, ent.DEV
 	('/dev/sda3', '/', 'btrfs', None)
+	>>> parse_mountinfo_line('99 98 0:50 / /home/a/b rw - fuse.x /dev/sda3 rw,user_id=%d,group_id=0' % (os.getuid() + 1))[0]
+	'fuse.x#/dev/sda3'
 	>>> parse_mountinfo_line('85 40 8:17 / /data rw - xfs /dev/sdb1 rw')[1].DEV == os.makedev(8, 17)
 	True
 	>>> parse_mountinfo_line('too short') is None
@@ -799,10 +802,14 @@ def parse_mountinfo_line(line):
 	number, mount_point, fstype = parts[2], _decode_proc_path(parts[4]), parts[dash_idx + 1]
 	major, minor = (int(part) for part in number.split(':'))
 	by_number = os.path.join(SYS_DEV_BLOCK, number)
+	source = _decode_proc_path(parts[dash_idx + 2])
+	maker = re.search(r',user_id=(\d+)', parts[-1]) if fstype.startswith('fuse') and not major else None
 	if major and os.path.exists(by_number):
 		device_name = '/dev/' + os.path.basename(os.path.realpath(by_number))
+	elif maker and source.startswith('/dev/') and int(maker.group(1)) not in (0, os.getuid()):
+		device_name = f'{fstype}#{source}'
 	else:
-		device_name = _real_device(_decode_proc_path(parts[dash_idx + 2]))
+		device_name = _real_device(source)
 	return device_name, MountEntry(mount_point, fstype, os.makedev(major, minor) if major else None, parts[-1].split(',')[0] == 'ro')
 
 def covered_mounts(lines):
@@ -824,6 +831,14 @@ def covered_mounts(lines):
 		mount, parent, _number, _root, point = (line.split(' ', 5) + [''] * 5)[:5]
 		mounts[mount] = (None if parent == mount else parent, point)  # (the first root of all is its own parent)
 	places = set(mounts.values())
+	# Those below another mount of the same parent: sorted, they follow it. (No look at each folder on the way: the kernel sets no
+	# limit to a path here, and one 100,000 folders deep took 17 s.)
+	below, top = set(), ('', '')
+	for place in sorted((parent, point + '/') for parent, point in places if parent):
+		if place[0] == top[0] and place[1].startswith(top[1]):
+			below.add(place)
+		else:
+			top = place
 	reached = {}
 	for mount in mounts:
 		# up to one that is known, or to the root, whose parent is not listed; then down again (no recursion: mounts can be
@@ -836,11 +851,7 @@ def covered_mounts(lines):
 		way = reached.get(mount, True)
 		for mount in reversed(chain):
 			parent, point = mounts[mount]
-			if point == '/':
-				way = parent not in mounts
-			else:
-				folders = point.split('/')
-				way = way and not any((parent, '/'.join(folders[:n])) in places for n in range(2, len(folders)))
+			way = parent not in mounts if point == '/' else way and (parent, point + '/') not in below
 			reached[mount] = way
 	return {mount for mount, (parent, point) in mounts.items() if not reached[mount] or (point != '/' and (mount, point) in places)}
 
@@ -1026,8 +1037,8 @@ def is_block_device(devpath):
 
 def get_mapper_path(device_name):
 	"""Map /dev/dm-N to its /dev/mapper/<name> alias (e.g. pve-root); other
-	devices are returned unchanged."""
-	if IS_DARWIN or not os.path.basename(device_name).startswith('dm-'):
+	devices, and other mount sources (nas:/vol/dm-0), are returned unchanged."""
+	if IS_DARWIN or not device_name.startswith('/dev/dm-'):
 		return device_name
 	dm_name = read_text(os.path.join('/sys/class/block', os.path.basename(device_name), 'dm', 'name'))
 	return '/dev/mapper/' + dm_name if dm_name else device_name
@@ -1201,9 +1212,9 @@ def find_stuck_smartctl(older_than, proc='/proc'):
 
 	On a dying disk smartctl sits in uninterruptible I/O and can't be killed, so
 	starting another one only adds to the pile. Linux only: no /proc, empty set.
-	Only a smartctl's cmdline is read (and that of a process whose comm is a
-	number, see below): reading another process's can block on its memory (swap
-	on a dead disk, a wedged mm lock), and stat touches none. A scan that cannot
+	Only such a smartctl's cmdline is read (and that of a process of theirs whose
+	comm is a number, see below): reading another process's can block on its memory
+	(swap on a dead disk, a wedged mm lock); stat and status touch none. A scan that cannot
 	list /proc (out of descriptors) finds none, and --debug says so; a process it
 	cannot read (gone, or out of descriptors) is skipped alone, with no line, so
 	that scan is partial. A disk it missed gets a smartctl, whose own answer is
@@ -1234,11 +1245,12 @@ def find_stuck_smartctl(older_than, proc='/proc'):
 				continue
 			starttime = int(stat.rsplit(')', 1)[1].split()[19])
 			if boot - starttime / clk_tck > older_than:
+				# its real and its effective user, before its cmdline
+				uids = re.search(r'^Uid:\s+(\d+)\s+(\d+)', read_text(os.path.join(proc, pid, 'status')) or '', re.M).groups()
+				if not {0, os.getuid()}.issuperset(map(int, uids)):
+					continue
 				argv = read_text(os.path.join(proc, pid, 'cmdline')).split('\0')
 				if comm != 'smartctl' and os.path.basename(argv[0]).split('.')[0] != 'smartctl':
-					continue
-				real_uid = re.search(r'^Uid:\s+(\d+)', read_text(os.path.join(proc, pid, 'status')) or '', re.M).group(1)
-				if int(real_uid) not in (0, os.getuid()):
 					continue
 				stuck.update(os.path.realpath(a) for a in argv[1:] if a.startswith('/dev/'))
 		except (AttributeError, IndexError, OSError, ValueError):
@@ -1717,7 +1729,7 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 				inodes = []
 				try:
 					if mount_entry.COVERED:
-						raise CoveredMount(f"another filesystem is mounted over {mount_entry.MOUNTPOINT}")
+						raise CoveredMount(f"another filesystem is mounted over {mount_entry.MOUNTPOINT!r}")
 					usage = get_statvfs_use_size(device_properties['MOUNTPOINT'], timeout=statvfs_wait,
 						dev=mount_entry.DEV if listed else None,  # (GPFS's number is not a listed device's)
 						whole=IS_DARWIN and space is None, inodes=inodes)
