@@ -313,7 +313,7 @@ B;$-a.01hCH;M_oI'cJj#_kspMd&8G4Y^YY,4E&h!Z/ZA"H39'13]nX@9I4^cYpE/ru;'b@BY-njrdj%
 s;=-CFY7G3HeLO2Co-jOF[O'''
 	exec(zlib.decompress(base64.a85decode(_SRC_B85)).decode("utf-8"), multiCMD.__dict__)
 
-version = '1.74'
+version = '1.75'
 VERSION = version
 __version__ = version
 COMMIT_DATE = '2026-12-27'
