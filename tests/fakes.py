@@ -137,8 +137,9 @@ def make_sysfs_block(
     return block
 
 
-def make_proc_process(proc, pid, argv, age, *, comm="smartctl", boot=1000, uptime=None):
-    """Add proc/<pid>/{cmdline,stat} for a process that started `age` seconds ago.
+def make_proc_process(proc, pid, argv, age, *, comm="smartctl", boot=1000, uptime=None, uids=None):
+    """Add proc/<pid>/{cmdline,stat,status} for a process that started `age` seconds ago; uids: its real and its effective
+    user (default: whoever runs the tests).
 
     `boot` is the seconds-since-boot the test patches in as statblk._boot_seconds;
     `uptime` is what /proc/uptime says (lxcfs: a container's own, not the host's).
@@ -148,6 +149,9 @@ def make_proc_process(proc, pid, argv, age, *, comm="smartctl", boot=1000, uptim
     (proc / "uptime").write_text("%d 3000.00\n" % (boot if uptime is None else uptime))
     (d / "cmdline").write_bytes("\0".join(argv).encode() + b"\0")
     ticks = int((boot - age) * os.sysconf("SC_CLK_TCK"))
+    real, effective = uids or (os.getuid(), os.getuid())
+    (d / "status").write_text("Name:\t%s\nUmask:\t0022\nState:\tD (disk sleep)\nUid:\t%d\t%d\t%d\t%d\nGid:\t0\t0\t0\t0\n"
+                              % (comm, real, effective, effective, effective))
     # field 3 is the state, fields 4..21 are zeros here; starttime is field 22
     (d / "stat").write_text("%d (%s) D %s%d 0 0\n" % (pid, comm, "0 " * 18, ticks))
     return d

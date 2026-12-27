@@ -136,6 +136,20 @@ def test_ctrl_c_during_refresh_exits_130(monkeypatch):
     assert statblk.main() == 130
 
 
+def test_ctrl_c_before_the_first_refresh_exits_130(monkeypatch):
+    # Up to 1.73 a traceback, and on Python 3.6 exit 1.
+    def interrupted(self, *a, **k):
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(statblk.argparse.ArgumentParser, "parse_args", interrupted)
+    monkeypatch.setattr(statblk.sys, "argv", ["statblk", "--check"])
+    try:
+        code = statblk.main()
+    except KeyboardInterrupt:  # would end the whole pytest run, not this test alone
+        pytest.fail("a traceback")
+    assert code == 130
+
+
 def test_ctrl_c_during_sleep_exits_130(monkeypatch):
     _patch_main_basics(monkeypatch, lambda **k: [["NAME"]])
     monkeypatch.setattr(statblk.time, "sleep", lambda s: (_ for _ in ()).throw(KeyboardInterrupt()))
@@ -293,10 +307,10 @@ def test_help_and_readme_say_timeout_zero_means_no_limit():
     assert "0: no limit" in timeout_row
 
 
-def test_help_and_readme_say_at_t_0_another_process_smartctl_over_60_s_reads_timeout():
+def test_help_and_readme_say_at_t_0_another_smartctl_over_60_s_reads_timeout():
     # 1.72's counted-as-stuck age at -t 0 (STUCK_AGE_WITH_NO_TIMEOUT), where there is no --timeout to tell by: a healthy
-    # disk reads TIMEOUT (and --check exits 1) while another process's smartctl on it has run over that long
-    clause = "a disk reads TIMEOUT while another process's smartctl on it has run over %d s" % statblk.STUCK_AGE_WITH_NO_TIMEOUT
+    # disk reads TIMEOUT (and --check exits 1) while another smartctl of root's or yours has run on it over that long
+    clause = "a disk reads TIMEOUT while another smartctl of root's or yours has run on it over %d s" % statblk.STUCK_AGE_WITH_NO_TIMEOUT
     help_text = subprocess.run(
         [sys.executable, str(ROOT / "statblk.py"), "--help"],
         stdout=subprocess.PIPE, universal_newlines=True, check=True,
@@ -322,7 +336,7 @@ def test_help_says_when_check_judges_nothing_and_what_starts_a_rate_over():
         [sys.executable, str(ROOT / "statblk.py"), "--help"], env=dict(os.environ, COLUMNS="10000"),
         stdout=subprocess.PIPE, universal_newlines=True, check=True,
     ).stdout.split())
-    assert ("or the filters leave no row, or no block device is listed, or no row holds a value in FSUSE% or SMART: "
+    assert ("or the filters leave no row, or no block device is listed, or no row holds a value in a checked column: "
             "said on stderr") in help_text
     # -D: the path and the name NAME shows (1.65 said "device names" and matched only the path)
     assert "its path, its kernel name and the name NAME shows (/dev/sda1 and sda1;" in help_text
@@ -415,3 +429,135 @@ def test_a_parent_that_ignores_sigchld_hides_no_failed_command(tmp_path):
     for name in commands:
         assert statblk.cut_note(name, 30, 1) in done.stderr, done.stderr
     assert done.returncode in (1, 3)  # 1 where this machine has a filesystem over 90%
+
+
+_A_TABLE = """
+import sys
+sys.path.insert(0, sys.argv.pop(1))
+import json, os
+import statblk
+rows = json.loads(os.environ.pop("ROWS"))
+statblk.get_drives_info = lambda **k: rows
+sys.exit(statblk.main())
+"""
+
+
+def _on_a_terminal(rows, argv, out="terminal", err="terminal", columns=80, env=()):
+    """main() with these rows, each of its two outputs on a terminal of so many columns or in a pipe: (exit, terminal, pipes)."""
+    import fcntl
+    import pty
+    import select
+    import struct
+    import termios
+    try:
+        master, slave = pty.openpty()
+    except OSError as e:
+        pytest.skip(f"no pseudo-terminal here: {e}")
+    try:
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, columns, 0, 0))
+        to = {"terminal": slave, "pipe": subprocess.PIPE}
+        done = subprocess.run([sys.executable, "-c", _A_TABLE, str(ROOT)] + argv, stdin=slave, stdout=to[out], stderr=to[err],
+                              env=dict(os.environ, ROWS=json.dumps(rows), **dict(env)), timeout=60)
+        seen = b""
+        while "terminal" in (out, err) and select.select([master], [], [], .3 if seen else 3)[0]:
+            seen += os.read(master, 65536)
+    finally:
+        os.close(master)
+        os.close(slave)
+    return done.returncode, seen.decode(), ((done.stdout or b"") + (done.stderr or b"")).decode()
+
+
+WHICH_DISK = [  # the default columns of a host with NVMe disks: 80 columns leave each its heading's width
+    ["NAME", "FSTYPE", "SIZE", "FSUSE%", "MOUNTPOINT", "SMART", "UUID", "MODEL", "SERIAL", "DISCARD", "READ", "WRITE"],
+    ["nvme10n1p2", "xfs", "3.49 TiB", "42%", "/srv/scratch/data", "FAILED!", "0d9a1e5c-3f6b-4d53-9a2e-7a0c1b2d3e4f", "M" * 30, "S" * 20,
+     "Yes", "350 MiB/s", "120 MiB/s"],
+    ["c" * 90, "xfs", "3.49 TiB", "42%", "/srv", "", "", "", "", "Yes", "350 MiB/s", "120 MiB/s"],  # a Ceph OSD's volume
+]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal")
+def test_a_narrow_terminal_shows_which_disk_it_is_and_what_is_wrong_with_it():
+    # Up to 1.73 every column was cut to its heading on 80 columns: `nv..` and `FAI..`.
+    _code, table, _ = _on_a_terminal(WHICH_DISK, [])
+    lines = table.splitlines()
+    assert lines[2].startswith("nvme10n1p2") and "|FAILED!|" in lines[2], table
+    assert lines[3].startswith("c" * 30 + "..|"), table  # a name longer than any kernel's gives way
+
+
+# (two rows: a Mac's pty holds about 1.2 KB, and is read once the program has ended)
+TWO_NVME = [["NAME", "FSTYPE", "SIZE", "FSUSE%", "MOUNTPOINT", "SMART", "LABEL", "UUID", "MODEL", "SERIAL", "DISCARD", "READ",
+             "WRITE"]] + [
+    ["nvme%dn1p1" % n, "xfs", "3.49 TiB", "42%", "/srv/d" + str(n), "OK", "", "0d9a1e5c-3f6b-4d53-9a2e-7a0c1b2d3e4f",
+     "SAMSUNG MZQL23T8HCLS-00A07", "S64HNE0T500123", "Yes", "350 MiB/s", "120 MiB/s"] for n in range(2)]
+NAMED = "NAME,FSTYPE,SIZE,FSUSE%,MOUNTPOINT,SMART,UUID,MODEL,SERIAL,DISCARD,READ,WRITE"
+
+
+def _two_nvme(columns, argv, env=(), out="terminal", labelled=False):
+    """The header of two NVMe rows as main() prints them on a terminal of so many columns (or in a pipe), and each line."""
+    rows = [list(row) for row in TWO_NVME]
+    if labelled:  # with a label the table is 6 wider; without one that column is hidden, as it is empty
+        for row in rows[1:]:
+            row[6] = "data"
+    _code, seen, piped = _on_a_terminal(rows, argv, out=out, columns=columns, env=env)
+    table = seen if out == "terminal" else piped
+    return [name.strip() for name in table.splitlines()[0].split("|")], table.splitlines()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal")
+@pytest.mark.parametrize("columns, labelled, left_out", [
+    (100, False, []),
+    (82, False, []),  # 1.73's table was 77 here, with the names cut to `nv..`
+    (81, False, ["UUID"]),
+    (80, False, ["UUID"]),
+    (80, True, ["UUID", "SERIAL"]),
+    (69, False, ["UUID", "SERIAL", "MODEL"]),
+    (40, False, ["UUID", "SERIAL", "MODEL"]),  # as far as it takes: it wraps still
+], ids=["100", "82", "81", "80", "80 with labels", "69", "40"])
+def test_a_table_too_wide_for_its_terminal_leaves_out_what_would_say_nothing(columns, labelled, left_out):
+    header, lines = _two_nvme(columns, [], labelled=labelled)
+    assert [name for name in ("UUID", "MODEL", "SERIAL") if name not in header] == sorted(left_out, key=["UUID", "MODEL", "SERIAL"].index)
+    assert lines[2].startswith("nvme0n1p1") and "OK" in lines[2]
+    if columns >= 69:
+        assert max(len(line) for line in lines) <= columns, lines
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal")
+@pytest.mark.parametrize("argv, out, env, left_out", [
+    (["-R"], "terminal", {}, []),
+    (["-o", NAMED], "terminal", {}, []),  # asked for by name
+    ([], "pipe", {}, []),  # whole
+    ([], "pipe", {"COLUMNS": "80"}, ["UUID"]),  # cut as on a terminal (watch), and left out as there
+], ids=["-R", "-o", "a pipe", "watch"])
+def test_a_column_is_left_out_only_where_the_table_is_cut_to_a_width(argv, out, env, left_out):
+    header, _lines = _two_nvme(80, argv, env=env, out=out)
+    assert [name for name in ("UUID", "MODEL", "SERIAL") if name not in header] == left_out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal")
+@pytest.mark.parametrize("argv, err, said", [
+    (["nvme3"], "terminal", True), (["-v", "."], "terminal", True), (["nvme3"], "pipe", False),
+    (["-D", "nvme3"], "terminal", False), ([], "terminal", False),
+], ids=["pattern", "-v", "stderr in a pipe", "-D", "no pattern"])
+def test_an_empty_table_says_at_a_terminal_what_a_pattern_is_matched_against(argv, err, said):
+    # `statblk -o FSUSE%,MOUNTPOINT nvme3n1p2` printed the two headings and nothing else
+    code, seen, piped = _on_a_terminal([["FSUSE%", "MOUNTPOINT"]], argv, out="pipe", err=err)
+    assert code == 0 and "FSUSE%" in piped
+    assert ("a pattern is matched against the columns shown" in seen + piped) is said
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal")
+def test_a_table_with_a_row_says_nothing_of_patterns():
+    code, seen, piped = _on_a_terminal([["NAME"], ["sda"]], ["sda"], out="pipe")
+    assert code == 0 and "a pattern is matched" not in seen + piped
+
+
+@pytest.mark.parametrize("encoding, label", [("ascii", "Donn\\xe9es \\u65e5"), ("latin-1", "Donn\xe9es \\u65e5"),
+                                             ("utf-8", "Donn\xe9es \u65e5")])
+@pytest.mark.parametrize("check, code", [([], 0), (["--check"], 3)], ids=["table", "--check"])
+def test_a_label_that_stdout_cannot_encode_ends_no_run(encoding, label, check, code):
+    # Python 3.6 in the C locale (cron on EL8): a traceback, and exit 1, --check's code for a problem
+    rows = [["NAME", "LABEL", "SMART"], ["sda1", "Donn\xe9es \u65e5", "UNKNOWN"]]
+    done = subprocess.run([sys.executable, "-c", _A_TABLE, str(ROOT)] + check, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          env=dict(os.environ, ROWS=json.dumps(rows), PYTHONIOENCODING=encoding), timeout=60)
+    assert (done.returncode, done.stderr) == (code, b"")
+    assert label in done.stdout.decode(encoding)

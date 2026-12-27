@@ -24,11 +24,31 @@ def test_parse_lsblk_pairs_decodes_hex_escapes():
     assert fields["LABEL"] == 'say"hi" 日'
 
 
+def test_a_volume_whose_mapper_name_is_no_link_keeps_what_lsblk_says_of_it():
+    # /dev/mapper with nodes and no links (no udev): NAME, which 1.73 asked for, leads to no /dev/dm-7. The form of the line is
+    # that of util-linux 2.23.2, 2.36.1 and 2.41.5 in such a container, asked for KNAME and NAME.
+    line = 'KNAME="/dev/dm-7" NAME="/dev/mapper/zz--vg-home" SIZE="1073741824" FSTYPE="ext4" UUID="u-7" LABEL="home"'
+    uuid, fstype, label, size = {}, {}, {}, {}
+    statblk.populate_lsblk_dicts([line], {"SIZE", "FSTYPE", "UUID", "LABEL"}, uuid, fstype, label, size)
+    assert (uuid, fstype, label, size) == ({"/dev/dm-7": "u-7"}, {"/dev/dm-7": "ext4"}, {"/dev/dm-7": "home"},
+                                           {"/dev/dm-7": 1073741824})
+
+
 def test_compile_filter_invalid_regex_exits(capsys):
     with pytest.raises(SystemExit) as ei:
         statblk.compile_filter_pattern(["[unterminated"])
     assert ei.value.code == 2
-    assert "Invalid filter pattern" in capsys.readouterr().err
+    assert "Invalid filter pattern: [unterminated: " in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("patterns, text, found", [
+    (["nvme", "(?i)SDY2"], "sdy2", True),  # joined with |, Python 3.11 and later refuse the flag in the middle
+    (["nvme", "(?i)SDY2"], "NVME0", False),  # and before, it counted for both
+    ([r"(s)(d)a", r"(v)d\1"], "vdv", True),  # \1 is its own first group
+    ([], "anything", True),
+], ids=["a flag in the second", "not in the first", "a group", "none"])
+def test_each_pattern_is_a_regular_expression_of_its_own(patterns, text, found):
+    assert bool(statblk.compile_filter_pattern(patterns).search(text)) is found
 
 
 def test_decode_proc_path_space():

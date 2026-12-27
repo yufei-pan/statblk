@@ -340,7 +340,7 @@ def test_exclude_does_not_shrink_later_default_output(monkeypatch):
     rows = statblk.get_drives_info(timeout=2)
     assert rows[0] == [
         "NAME", "FSTYPE", "SIZE", "FSUSE%", "MOUNTPOINT", "SMART", "LABEL",
-        "UUID", "MODEL", "SERIAL", "DISCARD", "READ", "WRITE",
+        "UUID", "MODEL", "SERIAL", "DISCARD", "READ", "WRITE", "IUSE%",
     ]
 
 
@@ -762,6 +762,7 @@ def test_dm_devices_shown_by_mapper_name(tmp_path, monkeypatch):
     full = statblk.get_drives_info(output="NAME", full=True, timeout=2)
     assert [r[0] for r in short[1:]] == ["pve-root", "sda1"]
     assert [r[0] for r in full[1:]] == ["/dev/mapper/pve-root", "/dev/sda1"]
+    assert statblk.get_mapper_path("nas:/vol/dm-1") == "nas:/vol/dm-1"  # a share, not the device
 
 
 def test_devname_filter_matches_mapper_name(tmp_path, monkeypatch):
@@ -1161,3 +1162,17 @@ def test_get_blocks_skips_a_sysfs_entry_without_a_device_number(monkeypatch, tmp
     real_listdir = os.listdir
     monkeypatch.setattr(statblk.os, "listdir", lambda p: real_listdir(fake) if p == "/sys/class/block" else real_listdir(p))
     assert sorted(statblk.get_blocks()) == ["/dev/nvme3n1", "/dev/sda"]
+
+
+def test_lsblk_is_asked_for_the_names_that_the_rows_go_by(monkeypatch):
+    # What util-linux answers for a volume whose /dev/mapper name is a node and no link, by the columns it is asked for.
+    _patch_linux_basics(monkeypatch, devices=["/dev/dm-7"], mounts=defaultdict(list))
+    monkeypatch.setattr(statblk, "get_partition_parent_name", lambda p: p)
+    monkeypatch.setattr(statblk, "has_sysfs_device", lambda disk: False)
+    says = {"KNAME": "/dev/dm-7", "NAME": "/dev/mapper/zz--vg-home", "SIZE": "1000", "FSTYPE": "ext4"}
+
+    def run_command(command, **k):
+        columns = command.split(" -o ")[1].split()[0].split(",")
+        return FakeCmdResult([" ".join('%s="%s"' % (column, says.get(column, "")) for column in columns)], 0)
+    monkeypatch.setattr(statblk.multiCMD, "run_command", run_command)
+    assert statblk.get_drives_info(output="FSTYPE,SIZE", timeout=2, print_bytes=True)[1:] == [["ext4", "1000"]]

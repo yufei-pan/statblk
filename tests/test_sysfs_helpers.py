@@ -142,8 +142,10 @@ def test_find_command_falls_back_to_sbin_dirs(tmp_path, monkeypatch):
 
 def test_find_command_default_fallback_is_the_sbin_dirs():
     # DISKUTIL_PATH and MOUNT_PATH rely on the default under macOS cron's PATH; the default is bound when the function
-    # is defined, so it can't be monkeypatched.
-    assert {"/usr/sbin", "/sbin"} <= set(statblk.SBIN_DIRS)
+    # is defined, so it can't be monkeypatched. Homebrew puts smartctl in its bin (--sbindir=#{bin} in its formula), which
+    # cron's PATH lacks too: NO SMARTCTL, exit 3 every night, up to 1.73.
+    assert {"/usr/sbin", "/sbin", "/usr/local/bin", "/opt/homebrew/bin"} <= set(statblk.SBIN_DIRS)
+    assert statblk.SBIN_DIRS[:2] == ["/usr/sbin", "/sbin"]  # the system's own come first
     assert statblk.find_command.__defaults__ == (statblk.SBIN_DIRS,)
 
 
@@ -161,3 +163,25 @@ def test_find_command_prefers_path(tmp_path, monkeypatch):
 def test_find_command_missing(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
     assert statblk.find_command("smartctl", fallback_dirs=[str(tmp_path)]) is None
+
+
+@pytest.mark.parametrize("smart, expected", [(["SMART overall-health self-assessment test result: PASSED"], 0),
+                                             (["SMART overall-health self-assessment test result: FAILED!"], 1)],
+                         ids=["disk OK", "disk failing"])
+def test_a_cd_drive_has_no_smart_to_read(tmp_path, monkeypatch, capsys, smart, expected):
+    # An empty drive as a kernel 7.0 lists it: 2097151 sectors, device type 5. smartctl has no verdict for one, so up to 1.73 each
+    # check of a host, or a VM, with a CD drive exited 3.
+    for name, sectors, kind in (("sda", 1 << 21, "0"), ("sr0", 2097151, "5")):
+        block = make_sysfs_block(tmp_path, name, size_sectors=sectors, stat_fields=[0] * 8)
+        (block / "device" / "type").write_text(kind + "\n")
+    _patch_linux_basics(monkeypatch, devices=["/dev/sda", "/dev/sr0"], mounts=defaultdict(list))
+    monkeypatch.setattr(statblk, "get_partition_parent_name", lambda name: name)
+    monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
+    redirect_sys_class_block(tmp_path, monkeypatch)
+    monkeypatch.setattr(statblk.multiCMD, "run_command", lambda command, **k: FakeCmdResult(
+        [] if "lsblk" in command else smart if command.endswith("/dev/sda") else ["=== START OF READ SMART DATA SECTION ==="]))
+    rows = statblk.get_drives_info(output="NAME,SMART", timeout=2)
+    assert [row for row in rows if row[0] == "sr0"] == [["sr0", ""]]
+    monkeypatch.setattr(statblk.multiCMD, "set_sudo", lambda x: None)
+    monkeypatch.setattr(statblk.sys, "argv", ["statblk", "--check"])
+    assert (statblk.main() or 0) == expected

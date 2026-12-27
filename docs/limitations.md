@@ -6,7 +6,7 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Kind: known limitation
 - What the operator sees: on a dying disk a smartctl can hang where nothing can kill it. statblk starts no new one on a
   disk where one older than `--timeout` (60 s at `--timeout 0`) still runs, and shows `TIMEOUT`, but it finds that one
-  only in its own `/proc`:
+  only in its own `/proc`, among root's processes and your own:
   - Every refresh or run whose smartctl gets stuck leaves one more: under a `/proc` mounted with `hidepid` (common on
     shared nodes) as a user who is not root (`statblk --sudo -w`, a cron's `statblk --sudo --check`), as smartctl runs
     as root; in a fresh container with its own process namespace; and on macOS, which has no `/proc` (there also beside
@@ -14,9 +14,11 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   - A second one now and then: `-w` refreshes under `--sudo` that come faster than sudo starts smartctl; a smartctl that
     started late under the open-file limit and was stopped younger than `--timeout`; a `/proc` scan that ran out of file
     descriptors; a library caller's call at `-t 0` within 60 s of one that left a stuck one (it starts another, and waits
-    for that one with no limit).
-  - The other way round: at `-t 0`, another process's healthy smartctl older than 60 s makes its disk read `TIMEOUT`, so
-    `--check` exits 1, where 1.70 and 1.71 read the disk's own answer (the default `-t 2` has done so past 2 s since 1.58).
+    for that one with no limit); a stuck smartctl that another user runs without `sudo`, which from 1.74 on does not count, so
+    each further user who runs statblk may add one more, once.
+  - The other way round: at `-t 0`, another healthy smartctl of root's or your own older than 60 s makes its disk read
+    `TIMEOUT`, so `--check` exits 1, where 1.70 and 1.71 read the disk's own answer (with a limit, one older than `-t` has
+    done so since 1.58: 2 s by default, 30 s under `--check` from 1.74 on).
 - The way out on Linux, for `hidepid` and containers: run statblk as root on the host, or (`hidepid`) as a user in the
   group that its `gid=` names.
 - Why: nothing makes `/proc` show what the kernel hides. A record of the smartctls that a refresh could not end (1.71) kept
@@ -30,11 +32,12 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   2026-12-15 (not the user's words; the user may reverse them, and was to be told, as they
   touch the release gate of 2026-11-09). Undo: "bring back a record of the disks whose smartctl a refresh could not end", or
   "take the 60-second age rule at -t 0 out of statblk again". Joined from two entries in 1.73; that every refresh on macOS leaves one
-  more: C1347, 2026-12-25, a chief's decision too. Undo: "statblk must not leave a stuck smartctl behind on macOS".
+  more: C1347, 2026-12-25, a chief's decision too. Undo: "statblk must not leave a stuck smartctl behind on macOS". Another
+  user's stuck smartctl (1.74): C1598, 2026-12-27, a chief's decision too. Undo: "count every user's smartctl again".
 
 ### `--check` does not judge a whole disk whose size reads zero
 - Kind: known limitation
-- What the operator sees: statblk hides a device whose size reads 0 (an empty card-reader slot, empty virtual media) unless `--show_zero_size_devices`. A partition row carries its parent's SMART, so a failing disk is still judged through any partition row that is shown; a whole disk of size 0 with no partition row shown goes unjudged by a plain `statblk --check` (exit 0, nothing printed; when it is the only block device the table has no row left, and the run exits 3 with `Nothing was checked: no block device is listed or shown`, and from 1.66 also when no other row holds a value, with `no row holds a value in FSUSE% or SMART`). `statblk --check --show_zero_size_devices` judges it.
+- What the operator sees: statblk hides a device whose size reads 0 (an empty card-reader slot, empty virtual media) unless `--show_zero_size_devices`. A partition row carries its parent's SMART, so a failing disk is still judged through any partition row that is shown; a whole disk of size 0 with no partition row shown goes unjudged by a plain `statblk --check` (exit 0, nothing printed; when it is the only block device the table has no row left, and the run exits 3 with `Nothing was checked: no block device is listed or shown`, and from 1.66 also when no other row holds a value, with `no row holds a value in FSUSE% or SMART`, from 1.74 `... in FSUSE%, SMART or IUSE%`). `statblk --check --show_zero_size_devices` judges it.
 - Why: the zero-size rule keeps an empty slot from showing as a disk, and `--check` judges the rows the table shows. Reproduced with fake commands only, not on a real disk; 1.62 and 1.61 did the same. sysfs's `removable` does not tell a dead disk from a healthy device (looked at for 1.73, from source, not run): `removable` 0 with a size of 0 is also a standby path of a multipath disk (a storage array need not answer READ CAPACITY there: multipath-tools takes such paths as valid, by its commit "multipathd: accept zero-size paths in ev_add_path()"), an array's placeholder LUN (EMC's `LUNZ`), and a disk with a sector size the kernel does not take (`sd_read_capacity`). smartctl says "device is NOT READY" of a standby path, so there it would read `UNKNOWN`, and every nightly `--check` of a healthy host would exit 3.
 - Revisit when: someone sees it on a real disk, or measures what smartctl answers for one.
 - Approved: 2026-11-16, chief's decision C78 (the user's desk session; not the user's words): option (1), a known limitation with one README line.
@@ -86,39 +89,62 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Approved: chief's decision C804, 2026-12-15 (not the user's words; the user may reverse it): option (A), a known
   limitation with the README sentence 1.72 has. Undo: "wait for lsblk before statblk starts smartctl".
 
-### A btrfs under another mount, on several disks, or with the source `/dev/root` can read healthy
-- Kind: deferred
-- What the operator sees: three cases, all as in 1.72. A btrfs that another filesystem is mounted over has the `SIZE` and
-  `FSUSE%` of the one on top, so a full one can pass `--check` (or, where the path is gone under the one on top, `ERROR`,
-  exit 3). A btrfs on several disks has `SMART` `UNKNOWN` only when the disk its source names has left the system, not
-  when another has (statbtrfs tells). A btrfs `/` that the kernel mounted itself, with the source `/dev/root`, has a row
-  only with `-P`, so a full one passes.
-- Why: statblk tells both a mount's disk and what is mounted over it by the mount's device number, and btrfs's is no disk's.
-  With `-P` a covered network, memory or ZFS filesystem reads as the first case too.
-- Revisit when: the next version: the mount and parent ids in `/proc/self/mountinfo` tell what covers what, for every
-  filesystem.
+### A btrfs mounted without one of its disks reads healthy before Linux 5.6
+- Kind: known limitation
+- What the operator sees: on such a kernel (CentOS 7's 3.10) `statblk --check` exits 0 where a btrfs on several disks was
+  mounted with `-o degraded` and one of them is missing, as in 1.73. From Linux 5.6 on 1.74 says `DEGRADED`, exit 1.
+- The way out: statbtrfs tells it on every kernel.
+- Why: measured on CentOS 7: the mount's options say `degraded` also where every disk is there, as with an `/etc/fstab` that
+  keeps the option, and `/sys` says nothing. It would take a question to the filesystem itself.
+- Revisit when: somebody runs btrfs on such a kernel, and not statbtrfs.
+- Approved: chief's decision C1598, 2026-12-27, not the user's words. To undo, the user says: "exit 3 wherever the degraded option
+  stands".
 
-### A redundant md array that has dropped a disk reads healthy
-- Kind: deferred
-- What the operator sees: a disk of a RAID 1, 5, 6 or 10 leaves the system, and mdadm's udev rule takes it out of the array:
-  the disk has no row any more, the array's `SMART` is blank as ever, and `--check` exits 0 where the rest is healthy.
-  `mdadm --monitor` reports it. As in 1.72.
-- Why: the array keeps no link to a disk it has dropped. `/sys/block/mdN/md/degraded` counts them, and statblk does not
-  read it yet.
-- Revisit when: the next version.
+### `/` on a btrfs that no mount names, beside another such one
+- Kind: known limitation
+- What the operator sees: where the kernel itself mounted `/` (its source is `/dev/root`) and a second btrfs is mounted in another
+  namespace alone, `/` has a row only with `-P`, so a full one passes `--check`, as in 1.73. With one such filesystem 1.74
+  finds it.
+- Why: nothing in `/proc` or `/sys` says which of the two is `/`.
+- Revisit when: somebody meets it.
+- Approved: chief's decision C1598, 2026-12-27, not the user's words. To undo, the user says: "look by the device number".
 
-### A multipath disk with no path left may read healthy
-- Kind: deferred
-- What the operator sees: not measured. Where every path of a multipath disk is gone, the row of what is mounted on it
-  probably has a blank `SMART`, and `--check` exits 0. As in 1.72.
-- Why: from memory of multipathd, it loads the disk's map anew with no path in it, so no link in `slaves` leads nowhere.
-- Revisit when: the next version; measure it first.
+### The rate since boot of a disk that has been busy for weeks reads too high
+- Kind: known limitation
+- What the operator sees: READ and WRITE in the first table of a run are averages over the time that the disk was busy since boot, and
+  the kernel gives that time in 32 bits of milliseconds: after 49.7 days of it, it begins again at 0, and the averages read too
+  high. The live rates of `-w` are right. So in every version.
+- Why: the kernel gives no other figure, and two looks a moment apart would make every run slower.
+- Revisit when: a kernel counts it in 64 bits.
+- Approved: chief's decision C1598, 2026-12-27, not the user's words. To undo, the user says: "blank the rate after 49 days".
 
-### On macOS, a volume over 16 TiB can read less full than it is while `diskutil` does not answer
+### An ext4 that the kernel made read-only can read healthy
 - Kind: deferred
-- What the operator sees: a volume of 2^32 blocks or more (16 TiB at 4 KiB a block), and a `diskutil` that is stopped by
-  `--timeout`, not found or fails: `SIZE` and `FSUSE%` are `statvfs`'s, which are short there, so a nearly full volume can
-  pass `--check`, and nothing is named on stderr. 1.72 read every such volume that way.
-- Why: exit 3 for every `diskutil` that did not answer would fail healthy Macs, nearly all of which have smaller volumes.
-- Revisit when: the next version: `df` may give the whole figures (its own count is 64 bits wide, from memory; measure it
-  first).
+- What the operator sees: after an error on an ext4 mounted `errors=remount-ro` nothing can write it, and `statblk --check`
+  exits 0, as 1.73 (measured on CentOS 7, kernel 3.10, and Debian 12, kernel 6.1). An xfs that shut itself down reads
+  `ERROR`, exit 3.
+- Why: not built in 1.74: statblk does not judge a filesystem that turned read-only, nor read ext4's error count. The
+  mount stays `rw` in mountinfo; on 3.10 the filesystem's own options there turn `ro`, on 6.1 they stay `rw` too, while
+  `/sys/fs/ext4/<device>/errors_count` counts (24 in the measurement).
+- Revisit when: the next version, first: `errors_count` above 0, and, on older kernels, `ro` among the filesystem's
+  options behind a mount that is `rw`. A bind mount and a read-only image must not count; which column says it is to be
+  designed.
+
+### An LVM RAID without a disk can read healthy
+- Kind: deferred
+- What the operator sees: an LVM RAID that was activated without one of its disks can leave `statblk --check` at exit 0,
+  as 1.73 (read in the code, not run).
+- Why: not built in 1.74: a volume of LVM's own RAID has no `md/degraded` in `/sys`, which is where statblk reads how many
+  disks an md array lacks.
+- Revisit when: the next version: first measure, on a real volume activated without one disk, what `/sys` shows of it
+  (`dmsetup status` needs root), then build the check on that.
+
+### On a Mac a healthy SSD can read `UNKNOWN` in one run and `OK` in the next
+- Kind: deferred
+- What the operator sees: with `smartctl` installed, some of the disks that macOS makes of its one SSD (`disk0` and the APFS
+  containers on it) read `UNKNOWN`, others `OK`, and `statblk --check` exits 3 then: at least one did in 10 of 14 runs of 1.74 on
+  a laptop with macOS 26 (2026-12-27). 1.73 was not run with smartctl there.
+- The way out: `-x SMART` in a cron job, or `smartctl -H disk0` by hand.
+- Why: statblk starts a smartctl for each of those disks, all at once, and they are one SSD, which seems to answer one at a time
+  (thought, not run by itself yet).
+- Revisit when: the next version: measure that, then ask one after the other on macOS, or once for each SSD.

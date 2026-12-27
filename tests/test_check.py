@@ -124,9 +124,12 @@ def test_max_use_threshold(monkeypatch):
 
 @pytest.mark.parametrize("argv, output", [
     (["statblk", "--check"], "all"),
-    (["statblk", "--check", "-o", "NAME"], "NAME,FSUSE%,SMART"),
-    (["statblk", "--check", "-o", "NAME,smart"], "NAME,smart,FSUSE%"),
-    (["statblk", "--check", "-o", "NAME", "-x", "SMART"], "NAME,FSUSE%"),
+    (["statblk", "--check", "-o", "NAME"], "NAME,FSUSE%,SMART,IUSE%"),
+    (["statblk", "--check", "-o", "NAME,smart"], "NAME,smart,FSUSE%,IUSE%"),
+    (["statblk", "--check", "-o", "NAME", "-x", "SMART"], "NAME,FSUSE%,IUSE%"),
+    (["statblk", "--check", "-o", "NAME", "-x", "FSUSE%"], "NAME,SMART"),  # no check of the use, of space or inodes
+    (["statblk", "--check", "-o", "NAME,iuse%", "-x", "FSUSE%"], "NAME,iuse%,SMART"),
+    (["statblk", "--check", "-o", "NAME,iuse", "-x", "fsuse"], "NAME,iuse,SMART"),  # a name without its %
     (["statblk", "-o", "NAME"], "NAME"),  # no --check: untouched
     (["statblk", "--check", "-o", "ALL"], "all"),  # "all" in any case (1.64: an unknown column ALL)
     (["statblk", "-o", " All "], "all"),
@@ -289,3 +292,13 @@ NO_VALUE = "no row holds a value in FSUSE% or SMART"
         "column order", "no checked column", "no row", "no valid field"])
 def test_nothing_to_check_judges_a_row_only_by_a_value(table, reasons):
     assert statblk.nothing_to_check(table, []) == reasons
+
+
+@pytest.mark.parametrize("argv, timeout", [
+    (["--check"], 30), (["--check", "-t", "2"], 2), (["--check", "-t", "0"], 0), ([], 2), (["-t", "5"], 5), (["-w", "1"], 2),
+], ids=["--check", "--check -t 2", "--check -t 0", "table", "table -t 5", "watch"])
+def test_a_check_waits_longer_than_a_table(monkeypatch, argv, timeout):
+    # A disk busy with a scrub can keep smartctl waiting past 2 s: up to 1.73 it read TIMEOUT, and the nightly check exited 1.
+    monkeypatch.setattr(statblk.time, "sleep", lambda s: (_ for _ in ()).throw(KeyboardInterrupt()))
+    _, seen, _ = _run_main(monkeypatch, ["statblk"] + argv)
+    assert seen["timeout"] == timeout
