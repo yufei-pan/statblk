@@ -24,7 +24,7 @@ Optional shell tab completion:
 pip install 'statblk[completion]'
 ```
 
-Requires **Python 3.6+**. statblk carries a copy of [multiCMD](https://pypi.org/project/multiCMD/) (1.85): an installed multiCMD is used when it is at least as new, the copy otherwise.
+Requires **Python 3.6+**. statblk carries a copy of [multiCMD](https://pypi.org/project/multiCMD/) (1.86): an installed multiCMD is used when it is at least as new, the copy otherwise.
 
 ## Quick start
 
@@ -171,6 +171,10 @@ Uses sysfs, `/proc/self/mountinfo`, `lsblk`, and optionally `smartctl`.
 ### macOS
 
 Uses `diskutil` and `mount`, found in `/usr/sbin` and `/sbin` too when `PATH` lacks them (cron's does). READ and WRITE are blank (`null` in `-J`): macOS has no per-device throughput to read, so `-A` filters nothing. APFS snapshot nodes such as the sealed system volume (`disk3s1s1` on `/`) are listed. Every device is listed, mounted or not, except one whose size reads 0 (shown with `--show_zero_size_devices`). `DISCARD` is `diskutil`'s `Solid State`. A volume of 2^32 blocks or more (16 TiB at 4 KiB a block) has its `SIZE` and `FSUSE%` from `diskutil`; where that does not answer they are `statvfs`'s, which are short there, and a nearly full one can pass `--check`.
+
+## Upgrading to 1.74 from 1.73
+
+- The embedded multiCMD is now 1.86. It runs whenever the installed multiCMD is older than 1.86, missing, or fails to import. Nothing statblk shows changes.
 
 ## Upgrading to 1.73 from 1.72
 
