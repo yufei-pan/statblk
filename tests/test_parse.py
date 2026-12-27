@@ -24,6 +24,16 @@ def test_parse_lsblk_pairs_decodes_hex_escapes():
     assert fields["LABEL"] == 'say"hi" 日'
 
 
+def test_a_volume_whose_mapper_name_is_no_link_keeps_what_lsblk_says_of_it():
+    # /dev/mapper with nodes and no links (no udev): NAME, which 1.73 asked for, leads to no /dev/dm-7. Real but for the
+    # names: util-linux 2.41, `lsblk -b -n -p -P -o KNAME,NAME,SIZE,FSTYPE,UUID,LABEL`.
+    line = 'KNAME="/dev/dm-7" NAME="/dev/mapper/zz--vg-home" SIZE="1073741824" FSTYPE="ext4" UUID="u-7" LABEL="home"'
+    uuid, fstype, label, size = {}, {}, {}, {}
+    statblk.populate_lsblk_dicts([line], {"SIZE", "FSTYPE", "UUID", "LABEL"}, uuid, fstype, label, size)
+    assert (uuid, fstype, label, size) == ({"/dev/dm-7": "u-7"}, {"/dev/dm-7": "ext4"}, {"/dev/dm-7": "home"},
+                                           {"/dev/dm-7": 1073741824})
+
+
 def test_compile_filter_invalid_regex_exits(capsys):
     with pytest.raises(SystemExit) as ei:
         statblk.compile_filter_pattern(["[unterminated"])

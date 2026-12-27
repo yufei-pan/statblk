@@ -421,7 +421,8 @@ def populate_lsblk_dicts(stdout, output_fields_set, uuid_dict, fstype_dict, labe
 						model_dict=None, serial_dict=None):
 	"""Populate device metadata dicts from lsblk -P stdout lines.
 
-	MODEL/SERIAL come from udev via lsblk and are only set on whole disks.
+	MODEL/SERIAL come from udev via lsblk and are only set on whole disks. A device goes by its KNAME (/dev/dm-0), or by its NAME
+	where a line has no KNAME: for a device-mapper device that is /dev/mapper's, whose link leads to /dev/dm-0 if there is one.
 
 	>>> u, f, l, s = {}, {}, {}, {}
 	>>> populate_lsblk_dicts(
@@ -436,7 +437,7 @@ def populate_lsblk_dicts(stdout, output_fields_set, uuid_dict, fstype_dict, labe
 			continue
 		try:
 			fields = parse_lsblk_pairs_line(line)
-			lsblk_name = fields.get('NAME', '')
+			lsblk_name = fields.get('KNAME') or fields.get('NAME', '')
 			lsblk_size = fields.get('SIZE', '')
 			lsblk_fstype = fields.get('FSTYPE', '')
 			lsblk_uuid = fields.get('UUID', '')
@@ -1534,7 +1535,7 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 	# no sudo and runs on a thread of its own, so the sign-in in start_smartctl_on (the deadline is placed after it) does
 	# not hold it.
 	if (not IS_DARWIN) and LSBLK_FIELDS.intersection(collect_fields):
-		lsblk_cmd = 'lsblk -b -n -p -o NAME,SIZE,FSTYPE,UUID,LABEL,MODEL,SERIAL -P'
+		lsblk_cmd = 'lsblk -b -n -p -o KNAME,SIZE,FSTYPE,UUID,LABEL,MODEL,SERIAL -P'
 		lsblk_result = multiCMD.run_command(lsblk_cmd, timeout=timeout, quiet=True, wait_for_return=False, return_object=True,
 			use_sudo=False)
 	# The devices that get a row, before any smartctl starts: what leaves a device out is known here (-M, a -D pattern, -v
