@@ -378,3 +378,12 @@ def test_a_volume_on_a_degraded_array_and_a_lost_disk_reads_the_problem(monkeypa
     monkeypatch.setattr(statblk, "get_partition_parent_name", lambda p: p)
     redirect_sys_class_block(tmp_path, monkeypatch)
     assert statblk.lost_disks({}, ["/dev/md0", "/dev/dm-0"]) == {"/dev/md0": "DEGRADED", "/dev/dm-0": "DEGRADED"}
+
+
+def test_a_btrfs_without_a_name_goes_to_a_disk_that_is_there(monkeypatch, capsys, tmp_path):
+    # the disk it was named after has left, and a kernel that marks it missing has no name for it any more
+    run = _host(monkeypatch, tmp_path, ROOT + BTRFS % "<missing\\040disk>")
+    _btrfs(monkeypatch, tmp_path, ({"sdaa9": False, "sdb1": True}, 0))
+    _code, [table], _out, _err = _run_tables(monkeypatch, capsys, ["-t", "2", "-o", "NAME,MOUNTPOINT,SMART"], run)
+    assert table[1:] == [["sda", "", "OK"], ["sda1", "/", "OK"], ["sdaa9", "/data", "UNKNOWN"], ["sdb", "", "OK"],
+                         ["sdb1", "/data", "OK"]]

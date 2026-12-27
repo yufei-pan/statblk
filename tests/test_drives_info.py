@@ -1161,3 +1161,17 @@ def test_get_blocks_skips_a_sysfs_entry_without_a_device_number(monkeypatch, tmp
     real_listdir = os.listdir
     monkeypatch.setattr(statblk.os, "listdir", lambda p: real_listdir(fake) if p == "/sys/class/block" else real_listdir(p))
     assert sorted(statblk.get_blocks()) == ["/dev/nvme3n1", "/dev/sda"]
+
+
+def test_lsblk_is_asked_for_the_names_that_the_rows_go_by(monkeypatch):
+    # What util-linux answers for a volume whose /dev/mapper name is a node and no link, by the columns it is asked for.
+    _patch_linux_basics(monkeypatch, devices=["/dev/dm-7"], mounts=defaultdict(list))
+    monkeypatch.setattr(statblk, "get_partition_parent_name", lambda p: p)
+    monkeypatch.setattr(statblk, "has_sysfs_device", lambda disk: False)
+    says = {"KNAME": "/dev/dm-7", "NAME": "/dev/mapper/zz--vg-home", "SIZE": "1000", "FSTYPE": "ext4"}
+
+    def run_command(command, **k):
+        columns = command.split(" -o ")[1].split()[0].split(",")
+        return FakeCmdResult([" ".join('%s="%s"' % (column, says.get(column, "")) for column in columns)], 0)
+    monkeypatch.setattr(statblk.multiCMD, "run_command", run_command)
+    assert statblk.get_drives_info(output="FSTYPE,SIZE", timeout=2, print_bytes=True)[1:] == [["ext4", "1000"]]
