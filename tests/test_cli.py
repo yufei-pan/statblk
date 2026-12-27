@@ -307,10 +307,10 @@ def test_help_and_readme_say_timeout_zero_means_no_limit():
     assert "0: no limit" in timeout_row
 
 
-def test_help_and_readme_say_at_t_0_another_process_smartctl_over_60_s_reads_timeout():
+def test_help_and_readme_say_at_t_0_another_smartctl_over_60_s_reads_timeout():
     # 1.72's counted-as-stuck age at -t 0 (STUCK_AGE_WITH_NO_TIMEOUT), where there is no --timeout to tell by: a healthy
-    # disk reads TIMEOUT (and --check exits 1) while another process's smartctl on it has run over that long
-    clause = "a disk reads TIMEOUT while another process's smartctl on it has run over %d s" % statblk.STUCK_AGE_WITH_NO_TIMEOUT
+    # disk reads TIMEOUT (and --check exits 1) while another smartctl of root's or yours has run on it over that long
+    clause = "a disk reads TIMEOUT while another smartctl of root's or yours has run on it over %d s" % statblk.STUCK_AGE_WITH_NO_TIMEOUT
     help_text = subprocess.run(
         [sys.executable, str(ROOT / "statblk.py"), "--help"],
         stdout=subprocess.PIPE, universal_newlines=True, check=True,

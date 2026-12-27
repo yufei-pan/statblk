@@ -362,8 +362,8 @@ def test_a_btrfs_that_lost_one_of_its_disks_has_a_row_for_it(monkeypatch, capsys
 
 @pytest.mark.parametrize("source", ["/dev/root", "/dev/mapper/vg-oldname", "<missing\\040disk>"])
 def test_a_btrfs_whose_source_is_no_device_has_the_row_of_a_disk_it_is_on(monkeypatch, capsys, tmp_path, source):
-    # /dev/root: the kernel mounted it itself. An LV renamed since. A kernel (from 7.0's sources) that took the first disk
-    # for missing. Up to 1.73 it had a row with -P only, so a full one exited 0.
+    # /dev/root: the kernel mounted it itself. A /dev/mapper name of the host's, in a container. A kernel (from 7.0's sources)
+    # that took the first disk for missing. Up to 1.73 it had a row with -P only, so a full one exited 0.
     run = _host(monkeypatch, tmp_path, ROOT + BTRFS % source)
     _btrfs(monkeypatch, tmp_path, ({"sdb1": True}, 0))
     assert _run(monkeypatch, capsys, ["--check", "-t", "2", "-D", "sdb"], run, usage=FULL) == (1, ["sdb1"], "T\n", "")

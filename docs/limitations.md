@@ -6,7 +6,7 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Kind: known limitation
 - What the operator sees: on a dying disk a smartctl can hang where nothing can kill it. statblk starts no new one on a
   disk where one older than `--timeout` (60 s at `--timeout 0`) still runs, and shows `TIMEOUT`, but it finds that one
-  only in its own `/proc`:
+  only in its own `/proc`, among root's processes and your own:
   - Every refresh or run whose smartctl gets stuck leaves one more: under a `/proc` mounted with `hidepid` (common on
     shared nodes) as a user who is not root (`statblk --sudo -w`, a cron's `statblk --sudo --check`), as smartctl runs
     as root; in a fresh container with its own process namespace; and on macOS, which has no `/proc` (there also beside
@@ -15,9 +15,9 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
     started late under the open-file limit and was stopped younger than `--timeout`; a `/proc` scan that ran out of file
     descriptors; a library caller's call at `-t 0` within 60 s of one that left a stuck one (it starts another, and waits
     for that one with no limit).
-  - The other way round: at `-t 0`, another process's healthy smartctl older than 60 s makes its disk read `TIMEOUT`, so
-    `--check` exits 1, where 1.70 and 1.71 read the disk's own answer (with a limit, one older than `-t` has done so since
-    1.58: 2 s by default, 30 s under `--check` from 1.74 on).
+  - The other way round: at `-t 0`, another healthy smartctl of root's or your own older than 60 s makes its disk read
+    `TIMEOUT`, so `--check` exits 1, where 1.70 and 1.71 read the disk's own answer (with a limit, one older than `-t` has
+    done so since 1.58: 2 s by default, 30 s under `--check` from 1.74 on).
 - The way out on Linux, for `hidepid` and containers: run statblk as root on the host, or (`hidepid`) as a user in the
   group that its `gid=` names.
 - Why: nothing makes `/proc` show what the kernel hides. A record of the smartctls that a refresh could not end (1.71) kept
@@ -86,3 +86,23 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: an operator reports it, or lsblk's answer comes before the starts for another reason.
 - Approved: chief's decision C804, 2026-12-15 (not the user's words; the user may reverse it): option (A), a known
   limitation with the README sentence 1.72 has. Undo: "wait for lsblk before statblk starts smartctl".
+
+### An ext4 that the kernel made read-only can read healthy
+- Kind: deferred
+- What the operator sees: after an error on an ext4 mounted `errors=remount-ro` nothing can write it, and `statblk --check`
+  exits 0, as 1.73 (measured on CentOS 7, kernel 3.10, and Debian 12, kernel 6.1). An xfs that shut itself down reads
+  `ERROR`, exit 3.
+- Why: not built in 1.74: statblk does not judge a filesystem that turned read-only, nor read ext4's error count. The
+  mount stays `rw` in mountinfo; on 3.10 the filesystem's own options there turn `ro`, on 6.1 they stay `rw` too, while
+  `/sys/fs/ext4/<device>/errors_count` counts (24 in the measurement).
+- Revisit when: the next version, first: `errors_count` above 0, and, on older kernels, `ro` among the filesystem's
+  options behind a mount that is `rw`. A bind mount and a read-only image must not count; which column says it is to be
+  designed.
+
+### An LVM RAID without a disk can read healthy
+- Kind: deferred
+- What the operator sees: an LVM RAID that was activated without one of its disks can leave `statblk --check` at exit 0,
+  as 1.73 (read in the code, not run).
+- Why: not built in 1.74: a volume of LVM's own RAID has no `md/degraded` in `/sys`, which is where statblk reads how many
+  disks an md array lacks.
+- Revisit when: the next version.

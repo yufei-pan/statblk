@@ -110,15 +110,15 @@ entries go last, in the same commit as the change:
 
 ## 2026-12-27 statblk 1.74: a check of what can run out counts everything that can
 - Changed: a column `IUSE%` (inodes used, as `df -i` counts them), last in the field list, so that `-j`'s positions stay. `--check` judges it with `--max_use` and exits 1; `-x IUSE%` turns it off, and so does `-x FSUSE%`, unless `-o` names it. The plain table shows it only when a filesystem is at `--max_use` or above. Blank where a filesystem has none to run out of or gives none (btrfs, FAT, exFAT, Ceph, GPFS, NTFS, zonefs; macOS), `N/A` where `FSUSE%` is and on a read-only filesystem.
-- Why we had to change: an ext4 whose inodes were used up refused every new file at 40% of its space, and `--check` exited 0. The statvfs it had made already held the answer.
+- Why we had to change: an ext4 whose inodes were used up refused every new file however much space it had free, and `--check` exited 0. The statvfs it had made already held the answer.
 - Original design was wrong because: "how full it is" was read as "how many of its blocks are used", the figure `df` shows without being asked for the other.
 - Lesson: list all that a thing can run out of, and judge each, before its check calls it healthy. A new judgement in an old check follows the switches that are there: who turned off the check of a filesystem's use gets no new one of it. And before it judges every host, read what each kind of filesystem puts in the field: some fill it with a figure that is always "used up" (run it on real hosts and in a container too: a container's read-only masks over `/proc/acpi` and the like are tmpfs of one inode, and no reading of sources had shown them).
 
 ## 2026-12-27 statblk 1.74: a limit that ends in a verdict is not the one that keeps a screen quick
 - Changed: `--check` with no `-t` waits up to 30 s for `lsblk`, `smartctl` and `statvfs` (2 before); a table and watch mode wait 2 as before.
-- Why we had to change: a `smartctl` that has not answered at the limit reads `TIMEOUT`, which the check counts as a failing disk. smartctl's commands are not queued beside a disk's other I/O but wait for it, so on a disk busy with a scrub, at the hour when the nightly check runs, a healthy one could need more than 2 s.
+- Why we had to change: a `smartctl` that has not answered at the limit reads `TIMEOUT`, which the check counts as a failing disk. On a SATA disk smartctl's commands are not queued beside the disk's other I/O but wait for it, so on a disk busy with a scrub, at the hour when the nightly check runs, a healthy one could need more than 2 s.
 - Original design was wrong because: one default served two uses. 2 s was chosen for a person in front of a table, where a late cell costs a glance; in the check the same limit decides that a disk is broken.
-- Lesson: where running out of time is itself a verdict, take the limit from what the thing may need while it is healthy (30 s: the kernel's own limit for a disk's command), and keep the short one for the use where somebody waits.
+- Lesson: where running out of time is itself a verdict, take the limit from what the thing may need while it is healthy (30 s: the kernel's own limit for a disk's read or write, which smartctl's command may wait behind), and keep the short one for the use where somebody waits.
 
 ## 2026-12-27 statblk 1.74: a column's name is taken without its % too
 - Changed: `-o` and `-x` take `FSUSE%` and `IUSE%` also as `FSUSE` and `IUSE`, and README writes `-x IUSE` and `-x FSUSE`.
@@ -131,3 +131,9 @@ entries go last, in the same commit as the change:
 - Why we had to change: with `NAME` and `SMART` whole (also new in 1.74), a table of NVMe disks was 82 columns wide on a terminal of 80, and every line wrapped; UUID, serial and model showed a few characters and `..` there.
 - Original design was wrong because: every column was cut alike and none was given up, so a column that said nothing still took its width from the ones that name the disk and what is wrong with it.
 - Lesson: where a table cannot fit, give up whole columns that no cut leaves readable, in an order decided beforehand, before anything that names the thing or says what is wrong with it.
+
+## 2026-12-27 statblk 1.74: each pattern is a regular expression of its own
+- Changed: each filter pattern is compiled on its own, and a row matches where any of them is found. A flag such as `(?i)` and a group's number count in their own pattern only, so a `(?i)` in the first pattern no longer covers the others. `compile_filter_pattern()` returns an object whose `search()` says yes or no, not a compiled pattern.
+- Why we had to change: joined with `|`, a `(?i)` in a second pattern was an error from Python 3.11 on (`statblk nvme '(?i)SDY2'`), and a group's number counted the groups of the patterns before it.
+- Original design was wrong because: it took what a user typed as separate words and made one expression of them, so one word's rules reached into the next.
+- Lesson: compile what a user typed apart, and combine the answers, not the expressions.
