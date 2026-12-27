@@ -75,7 +75,7 @@ def test_get_macos_diskutil_info_reads_every_section(monkeypatch):
     assert sorted(info) == sorted(MACOS26_DEV)
     assert all(d["SIZE_BYTES"] for d in info.values())
     assert sum(d["FSTYPE"] == "apfs" for d in info.values()) == 13  # Type (Bundle), the word mount prints
-    assert info["/dev/disk0"] == {"SIZE_BYTES": 500277792768, "SPACE": None, "READ_ONLY": False, "FSTYPE": "", "UUID": "",
+    assert info["/dev/disk0"] == {"SIZE_BYTES": 500277792768, "READ_ONLY": False, "FSTYPE": "", "UUID": "",
                                   "LABEL": "", "MODEL": "APPLE SSD AP0512Z", "SERIAL": "", "DISCARD": "Yes"}
     # the snapshot at / says "Media Read-Only: Yes", but its container is written to
     assert [device for device in info if info[device]["READ_ONLY"]] == []
@@ -424,43 +424,20 @@ def test_darwin_active_only_drops_nothing(monkeypatch):
     assert _names(rows)[:len(ALL_NAMES)] == ALL_NAMES and "devfs" in _names(rows)
 
 
-# A real empty APFS volume of 20 TiB (a sparse image on the test Mac, macOS 26.6.2, its Python 3.9.6): diskutil's lines, and what
-# os.statvfs gave: 1,073,690,614 blocks of 4096 bytes, 2^32 fewer than there are.
-BIG = ["   Device Node:               /dev/disk5s1", "   Type (Bundle):             apfs",
-       "   Disk Size:                 22.0 TB (21990022799360 Bytes) (exactly 42949263280 512-Byte-Units)",
-       "   {} Total Space:     22.0 TB (21990022799360 Bytes) (exactly 42949263280 512-Byte-Units)",
-       "   {} Free Space:      {}"]
-BIG_STATVFS = (1073690614 * 4096, (1073690614 - 72995442) * 4096, 72995442 * 4096)
-EMPTY = "22.0 TB (21987870756864 Bytes) (exactly 42945060072 512-Byte-Units)"
-NEARLY_FULL = "1.1 TB (1099501139968 Bytes) (exactly 2147463164 512-Byte-Units)"
-
-
-@pytest.mark.parametrize("what, free, statvfs, row, code", [
-    ("Container", EMPTY, BIG_STATVFS, ["disk5s1", "21990022799360", "1%"], None),  # as it was
-    ("Container", NEARLY_FULL, (1073690614 * 4096, 805257719 * 4096, 268432895 * 4096),  # 75%: up to 1.72 it passed
-     ["disk5s1", "21990022799360", "95%"], 1),
-    ("Volume", EMPTY, BIG_STATVFS, ["disk5s1", "21990022799360", "1%"], None),  # diskutil's words where there is no container
-    ("Container", EMPTY, (10 ** 12, 10 ** 12, 0), ["disk5s1", "1000000000000", "100%"], 1),  # a volume at its quota of 1 TB
-], ids=["empty", "95% full", "HFS+", "quota"])
-def test_a_volume_over_2_to_the_32_blocks_has_diskutils_size_and_use(monkeypatch, what, free, statvfs, row, code):
-    diskutil = BIG[:-2] + [BIG[-2].format(what), BIG[-1].format(what, free)]
-    _darwin_machine(monkeypatch, dev=["/dev/disk5", "/dev/disk5s1"],
-                    mount=(["/dev/disk5s1 on /Volumes/big (apfs, local, nodev, nosuid, journaled, noowners)"], 0),
-                    diskutil=(diskutil, 0))
-    monkeypatch.setattr(statblk, "get_statvfs_use_size", lambda mp, *a, **k: statvfs)
-    tables = []
-    monkeypatch.setattr(statblk.multiCMD, "pretty_format_table", lambda rows, **k: tables.append(rows) or "T")
-    monkeypatch.setattr(statblk.multiCMD, "set_sudo", lambda x: None)
-    rows = statblk.get_drives_info(output="NAME,SIZE,FSUSE%", timeout=2, print_bytes=True)
-    assert row in rows
-    monkeypatch.setattr(statblk.sys, "argv", ["statblk", "--check", "-x", "SMART", "-o", "NAME"])
-    assert statblk.main() == code
+# A real empty APFS volume of 20 TiB, 2^32 blocks of 4096 bytes and more: a sparse image on the test Mac (macOS 26.6.2), whose own
+# disk had 299 GB free, so no more fits into it. diskutil's lines of it, which say that nearly all of it is free.
+SPARSE = ["   Device Node:               /dev/disk5s1", "   Type (Bundle):             apfs",
+          "   Disk Size:                 22.0 TB (21990022799360 Bytes) (exactly 42949263280 512-Byte-Units)",
+          "   Container Total Space:     22.0 TB (21990022799360 Bytes) (exactly 42949263280 512-Byte-Units)",
+          "   Container Free Space:      22.0 TB (21987870756864 Bytes) (exactly 42945060072 512-Byte-Units)"]
+SPARSE_BLOCKS = (5368657910, 72995442)
+BIG_BLOCKS = (5859375000, 292968750)  # a disk of 24 TB, 95% full
 
 
 class _MacLibc:
-    """statfs(2) as macOS's libc has it, where /Volumes/big is a disk of 24 TB, 95% full: struct statfs of sys/mount.h."""
+    """statfs(2) as macOS's libc has it, for what is mounted at /Volumes/big: struct statfs of sys/mount.h."""
 
-    def __init__(self, names, blocks=5859375000, free=292968750, block_size=4096):
+    def __init__(self, names, blocks, free, block_size=4096):
         for name in names:
             setattr(self, name, self._statfs)
         self.answer = struct.pack("=IiQQQQQ", block_size, 1048576, blocks, free, free, 2929687500, 2929687400)
@@ -472,29 +449,28 @@ class _MacLibc:
         return 0
 
 
-@pytest.mark.parametrize("names, libc, expected", [
-    (["statfs"], {}, ("24000000000000", "95%", 1)),
-    (["statfs", "statfs$INODE64"], {}, ("24000000000000", "95%", 1)),  # x86-64: the plain one is an older call
-    ([], {}, ("6407813955584", "82%", None)),  # nothing to ask: statvfs's, as up to 1.73
-    (["statfs"], {"block_size": 512}, ("6407813955584", "82%", None)),  # not the struct we take it for
-    (["statfs"], {"blocks": 5859375001}, ("6407813955584", "82%", None)),
-], ids=["arm64", "x86-64", "no statfs", "another block size", "another count"])
-@pytest.mark.parametrize("returncode", [124, 127, 1], ids=["stopped", "not found", "failed"])
-def test_a_volume_over_2_to_the_32_blocks_is_counted_in_full_without_diskutil(monkeypatch, returncode, names, libc, expected):
-    # os.statvfs keeps 32 bits of each count: of 5,859,375,000 blocks 1,564,407,704. Up to 1.73 a nearly full volume passed
-    # --check wherever diskutil did not answer.
+@pytest.mark.parametrize("names, there, answer, expected", [
+    (["statfs"], BIG_BLOCKS, {}, ("24000000000000", "95%", 1)),
+    (["statfs", "statfs$INODE64"], BIG_BLOCKS, {}, ("24000000000000", "95%", 1)),  # x86-64: the plain one is an older call
+    (["statfs"], SPARSE_BLOCKS, {}, ("21990022799360", "99%", 1)),
+    ([], BIG_BLOCKS, {}, ("6407813955584", "82%", None)),  # nothing to ask: statvfs's
+    (["statfs"], BIG_BLOCKS, {"block_size": 512}, ("6407813955584", "82%", None)),  # not the struct we take it for
+    (["statfs"], BIG_BLOCKS, {"blocks": 5859375001}, ("6407813955584", "82%", None)),
+], ids=["arm64", "x86-64", "a sparse image", "no statfs", "another block size", "another count"])
+@pytest.mark.parametrize("diskutil", [(SPARSE, 0), ([], 124), ([], 127), ([], 1)], ids=["answers", "stopped", "not found", "failed"])
+def test_a_volume_over_2_to_the_32_blocks_is_counted_in_full(monkeypatch, diskutil, names, there, answer, expected):
+    # os.statvfs keeps 32 bits of each count: of 5,859,375,000 blocks 1,564,407,704. What diskutil says of the space is not asked.
     size, use, code = expected
     _darwin_machine(monkeypatch, dev=["/dev/disk5", "/dev/disk5s1"],
-                    mount=(["/dev/disk5s1 on /Volumes/big (apfs, local, nodev, nosuid, journaled, noowners)"], 0),
-                    diskutil=([], returncode))
+                    mount=(["/dev/disk5s1 on /Volumes/big (apfs, local, nodev, nosuid, journaled, noowners)"], 0), diskutil=diskutil)
     monkeypatch.setattr(statblk, "get_statvfs_use_size", REAL_USE_SIZE)
-    blocks, free = 5859375000 % 2 ** 32, 292968750 % 2 ** 32
+    blocks, free = (count % 2 ** 32 for count in there)
     monkeypatch.setattr(statblk.os, "statvfs", lambda path: os.statvfs_result(
         (1048576, 4096, blocks, free, free, 2929687500, 2929687400, 2929687400, 0, 255)))
-    plain = _MacLibc(names, **libc)
+    libc = _MacLibc(names, **dict(dict(blocks=there[0], free=there[1]), **answer))
     if "statfs$INODE64" in names:
-        plain.statfs = lambda path, buffer: pytest.fail("the older call was asked")
-    monkeypatch.setattr(ctypes, "CDLL", lambda name: plain)
+        libc.statfs = lambda path, buffer: pytest.fail("the older call was asked")
+    monkeypatch.setattr(ctypes, "CDLL", lambda name: libc)
     for timeout in (2, 0):  # in a thread, and not
         rows = statblk.get_drives_info(output="NAME,SIZE,FSUSE%", timeout=timeout, print_bytes=True)
         assert ["disk5s1", size, use] in rows
@@ -502,17 +478,6 @@ def test_a_volume_over_2_to_the_32_blocks_is_counted_in_full_without_diskutil(mo
     monkeypatch.setattr(statblk.multiCMD, "set_sudo", lambda x: None)
     monkeypatch.setattr(statblk.sys, "argv", ["statblk", "--check", "-x", "SMART", "-o", "NAME"])
     assert statblk.main() == code
-
-
-def test_diskutil_has_the_word_where_it_answers(monkeypatch):
-    # An empty sparse image: statfs says that only as much is free as its host has, diskutil what the volume's own free space is.
-    asked = []
-    _darwin_machine(monkeypatch, dev=["/dev/disk5", "/dev/disk5s1"],
-                    mount=(["/dev/disk5s1 on /Volumes/big (apfs, local)"], 0),
-                    diskutil=(BIG[:-2] + [BIG[-2].format("Container"), BIG[-1].format("Container", EMPTY)], 0))
-    monkeypatch.setattr(statblk, "get_statvfs_use_size", lambda mp, whole=None, **k: asked.append(whole) or BIG_STATVFS)
-    assert ["disk5s1", "1%"] in statblk.get_drives_info(output="NAME,FSUSE%", timeout=2)
-    assert asked == [False]
 
 
 # An installer's compressed .dmg while it is mounted: its volume is made just large enough. diskutil's words for a read-only medium

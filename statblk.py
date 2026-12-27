@@ -549,9 +549,6 @@ def get_macos_diskutil_info(timeout=0, unanswered=None):
 			value = parse_bytes_from_diskutil_size(current.get(size_key))
 			if size_bytes is None:
 				size_bytes = value
-		# (total, free) bytes of the volume (of its container on APFS, as statvfs counts), None where diskutil gives none
-		space = tuple(parse_bytes_from_diskutil_size(current.get(f"Container {part} Space") or current.get(f"Volume {part} Space"))
-			for part in ("Total", "Free"))
 		# Nobody can write to it (a compressed .dmg, a locked card). An APFS snapshot (the system volume's, disk3s1s1) says so of
 		# itself, on a container that is written to.
 		read_only = (current.get("Media Read-Only") or current.get("Read-Only Media")) == "Yes" and not re.search(r"s\d+s\d+$", devnode)
@@ -576,7 +573,6 @@ def get_macos_diskutil_info(timeout=0, unanswered=None):
 			discard = "N/A"
 		info_map[devnode] = {
 			"SIZE_BYTES": size_bytes,
-			"SPACE": None if None in space else space,
 			"READ_ONLY": read_only,
 			"FSTYPE": fstype,
 			"UUID": uuid,
@@ -598,24 +594,33 @@ _HUNG_STATVFS = {}
 # known to hang adds nothing). Network mounts add their round trip (not measured here).
 STATVFS_MIN_WAIT = 0.5
 
-class CoveredMount(OSError):
-	"""The mount's path does not lead to it: another filesystem is mounted over it or over a folder above it (covered_mounts),
-	or it was unmounted since the mounts were read (_statvfs)."""
-
-def _statvfs(mountpoint, dev, whole=False):
-	"""os.statvfs of the filesystem of device number dev (None: whichever is there). It goes by the path, where another
-	filesystem answers, or nothing is, once it was unmounted or mounted over since the mounts were read: CoveredMount then.
-	whole: macos_whole_counts."""
+def _statvfs(mountpoint):
+	"""os.statvfs, on macOS with its counts of blocks whole. macOS's statvfs(3) asks statfs(2), which counts in 64 bits, and keeps 32
+	of them (Apple's Libc, emulated/statvfs.c): a volume over 16 TiB at 4 KiB a block reads 16 TiB less. statfs is asked itself
+	here, as os.statvfs does from Python 3.13 on (gh-87804), and believed where it agrees in what statvfs keeps. Else statvfs's
+	answer stands (a Python without ctypes)."""
+	st = os.statvfs(mountpoint)
+	if not IS_DARWIN:
+		return st
 	try:
-		st = os.statvfs(mountpoint)
-		if dev is None or os.stat(mountpoint).st_dev == dev:
-			return macos_whole_counts(mountpoint, st) if whole else st
-	except FileNotFoundError:
-		if dev is None:
-			raise
-	raise CoveredMount(f"another filesystem, or nothing, is at {mountpoint!r}")
+		import ctypes
+		import struct
+		libc = ctypes.CDLL(None)
+		# on x86-64 the plain name is an older call's, with another struct
+		statfs = getattr(libc, 'statfs$INODE64', None) or libc.statfs
+		answer = ctypes.create_string_buffer(4096)  # struct statfs of sys/mount.h: 2168 bytes
+		if statfs(os.fsencode(mountpoint), answer) == 0:
+			# uint32_t f_bsize, int32_t f_iosize, uint64_t f_blocks, f_bfree, f_bavail, ...
+			block_size, _io_size, blocks, free, avail = struct.unpack_from('=IiQQQ', answer)
+			if block_size == st.f_frsize and blocks % 2 ** 32 == st.f_blocks % 2 ** 32:
+				fields = list(st)
+				fields[2:5] = blocks, free, avail
+				return os.statvfs_result(fields)
+	except Exception as e:
+		debug_exc('statfs', e)
+	return st
 
-def _statvfs_with_timeout(mountpoint, timeout, dev=None, whole=False):
+def _statvfs_with_timeout(mountpoint, timeout):
 	"""_statvfs that gives up after `timeout` seconds (dead NFS/CIFS server).
 
 	Returns None on timeout. The blocked thread can't be cancelled, so it is
@@ -638,7 +643,7 @@ def _statvfs_with_timeout(mountpoint, timeout, dev=None, whole=False):
 	done.acquire()
 	def run():
 		try:
-			result['st'] = _statvfs(mountpoint, dev, whole)
+			result['st'] = _statvfs(mountpoint)
 		except Exception as e:
 			result['error'] = e
 		finally:
@@ -651,25 +656,23 @@ def _statvfs_with_timeout(mountpoint, timeout, dev=None, whole=False):
 		raise result['error']
 	return result['st']
 
-def get_statvfs_use_size(mountpoint, timeout=None, dev=None, whole=False, inodes=None):
+def get_statvfs_use_size(mountpoint, timeout=None, inodes=None):
 	"""Return (total_bytes, used_bytes, avail_bytes) like GNU df, or None if
 	statvfs did not answer within `timeout` seconds (None = wait forever).
 	An error statvfs answers with (EIO, a dead FUSE mount, a directory this user cannot search) is raised: it is
-	no size of 0. So is one where the filesystem at mountpoint is not dev's (_statvfs).
+	no size of 0.
 
 	used = (f_blocks - f_bfree) * frsize  — actual allocated blocks, not counting
 	root-reserved space as used. avail = f_bavail * frsize (space non-root can use).
 	FSUSE% should be used / (used + avail), matching df Use%.
-	whole: on macOS, count volumes of 2^32 blocks or more in full (macos_whole_counts), where diskutil's figures, which
-	macos_use_size takes, are not there.
 	inodes: a list that gets the inodes used and those free, where the filesystem counts them: not btrfs, FAT or exFAT (0 of 0),
 	nor one that says more are free than there are (WSL's /mnt/c), nor Ceph, whose 2^64-1 free ones are -1 here: Python reads each count
 	as a signed number.
 	"""
 	if timeout is None:
-		st = _statvfs(mountpoint, dev, whole)
+		st = _statvfs(mountpoint)
 	else:
-		st = _statvfs_with_timeout(mountpoint, timeout, dev, whole)
+		st = _statvfs_with_timeout(mountpoint, timeout)
 		if st is None:
 			return None
 	block_size = st.f_frsize if st.f_frsize > 0 else st.f_bsize
@@ -679,48 +682,6 @@ def get_statvfs_use_size(mountpoint, timeout=None, dev=None, whole=False, inodes
 	if inodes is not None and st.f_files > 0 and 0 <= st.f_ffree <= st.f_files:
 		inodes.extend((st.f_files - st.f_ffree, st.f_ffree))
 	return total, used, avail
-
-def macos_use_size(usage, space):
-	"""usage (get_statvfs_use_size's), or the same from space, diskutil's (total, free) bytes of the volume, where statvfs's
-	total is short of it by 2^32 blocks, or a multiple of that: macOS's statvfs counts blocks in 32 bits, so a volume over
-	16 TiB at 4 KiB a block reads 16 TiB less (measured on macOS 26 with its Python 3.9.6: an empty one of 20 TiB read 4 TiB,
-	94% used). Short by any other figure is no such count: diskutil's is the whole container's, and a volume can have a quota.
-
-	>>> macos_use_size((1000, 350, 650), (1000, 650)), macos_use_size((1000, 350, 650), None)
-	((1000, 350, 650), (1000, 350, 650))
-	>>> macos_use_size((1000, 350, 600), (1000, 650))  # the same total: statvfs's, which leaves out what only root may write
-	(1000, 350, 600)
-	>>> macos_use_size((4397836754944, 4098847424512, 298989330432), (21990022799360, 21987870756864))
-	(21990022799360, 2152042496, 21987870756864)
-	>>> macos_use_size((10 ** 12, 10 ** 12, 0), (4 * 10 ** 12, 3 * 10 ** 12))  # a quota of 1 TB in a container of 4, used up
-	(1000000000000, 1000000000000, 0)
-	"""
-	if space and space[0] > usage[0] and (space[0] - usage[0]) % (2 ** 32 * 512) == 0:  # (512 bytes: the smallest block)
-		total, free = space
-		return total, total - free, free
-	return usage
-
-def macos_whole_counts(mountpoint, st):
-	"""st, os.statvfs's answer on macOS, with its counts of blocks whole. macOS's statvfs(3) asks statfs(2), which counts in 64
-	bits, and keeps 32 of them (Apple's Libc, emulated/statvfs.c). statfs is asked itself here, as os.statvfs does from Python 3.13
-	on (gh-87804), and believed where it agrees in what statvfs keeps. Else st as it is (a Python without ctypes)."""
-	try:
-		import ctypes
-		import struct
-		libc = ctypes.CDLL(None)
-		# on x86-64 the plain name is an older call's, with another struct
-		statfs = getattr(libc, 'statfs$INODE64', None) or libc.statfs
-		answer = ctypes.create_string_buffer(4096)  # struct statfs of sys/mount.h: 2168 bytes
-		if statfs(os.fsencode(mountpoint), answer) == 0:
-			# uint32_t f_bsize, int32_t f_iosize, uint64_t f_blocks, f_bfree, f_bavail, ...
-			block_size, _io_size, blocks, free, avail = struct.unpack_from('=IiQQQ', answer)
-			if block_size == st.f_frsize and blocks % 2 ** 32 == st.f_blocks % 2 ** 32:
-				fields = list(st)
-				fields[2:5] = blocks, free, avail
-				return os.statvfs_result(fields)
-	except Exception as e:
-		debug_exc('statfs', e)
-	return st
 
 def read_discard_support(sysfs_block_path):
 	if not sysfs_block_path or not os.path.isdir(sysfs_block_path):
@@ -1757,21 +1718,17 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 					continue
 				device_properties['MOUNTPOINT'] = mount_entry.MOUNTPOINT
 				statvfs_wait = None if deadline is None else max(_remaining(deadline), STATVFS_MIN_WAIT)
-				space = macos_info.get(device_name, {}).get('SPACE')
 				inodes = []
-				try:
-					if mount_entry.COVERED:
-						raise CoveredMount(f"another filesystem is mounted over {mount_entry.MOUNTPOINT!r}")
-					usage = get_statvfs_use_size(device_properties['MOUNTPOINT'], timeout=statvfs_wait,
-						dev=mount_entry.DEV if listed else None,  # (GPFS's number is not a listed device's)
-						whole=IS_DARWIN and space is None, inodes=inodes)
-					not_read = 'TIMEOUT'  # statvfs gave no answer in time
-				except CoveredMount as e:
-					debug_exc('statvfs', e)
-					usage, not_read = None, 'N/A'  # out of reach: no use to judge, and no fault
-				except Exception as e:
-					debug_exc('statvfs', e)
-					usage, not_read = None, 'ERROR'  # statvfs answered with an error
+				usage, not_read = None, 'N/A'  # covered: out of reach, no use to judge, and no fault
+				if not mount_entry.COVERED:
+					try:
+						usage = get_statvfs_use_size(mount_entry.MOUNTPOINT, timeout=statvfs_wait, inodes=inodes)
+						not_read = 'TIMEOUT'  # statvfs gave no answer in time
+					except Exception as e:
+						debug_exc('statvfs', e)
+						# statvfs answered with an error; a disk's mount point that is not there was unmounted since the mounts were read
+						if mount_entry.DEV is None or not isinstance(e, FileNotFoundError):
+							not_read = 'ERROR'
 				if usage is None:
 					if idle and not_read == 'N/A':
 						continue
@@ -1781,7 +1738,7 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 					device_properties['FSUSE%'] = device_properties['IUSE%'] = not_read
 					output_list.append([device_properties[output_field] for output_field in output_fields])
 					continue
-				size_bytes, used_bytes, avail_bytes = macos_use_size(usage, space)
+				size_bytes, used_bytes, avail_bytes = usage
 				if idle or (size_bytes == 0 and not show_zero_size_devices):
 					continue
 				full_by_design = (mount_entry.FSTYPE in ALWAYS_FULL_FSTYPES or (mount_entry.FSTYPE == 'udf' and mount_entry.READ_ONLY)
