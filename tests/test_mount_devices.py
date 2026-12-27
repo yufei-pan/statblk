@@ -473,6 +473,40 @@ def test_an_array_that_runs_without_one_of_its_disks_is_degraded(monkeypatch, ca
         expected if not expected[0] else (expected[0], ["dm-0"], "T\n", ""))
 
 
+# What LVM makes of a RAID 1 `vg/one` on two disks: a data and a metadata device for each, by name, with what is under it.
+RAID1 = {"vg-one": ["vg-one_rmeta_0", "vg-one_rimage_0", "vg-one_rmeta_1", "vg-one_rimage_1"],
+         "vg-one_rmeta_0": ["sda1"], "vg-one_rimage_0": ["sda1"], "vg-one_rmeta_1": ["sdb1"], "vg-one_rimage_1": ["sdb1"]}
+
+
+@pytest.mark.parametrize("changed, degraded", [
+    ({}, []),
+    ({"vg-one_rmeta_1": ["vg-one_rmeta_1-missing_0_0"], "vg-one_rimage_1": ["vg-one_rimage_1-missing_0_0"],
+      "vg-one_rmeta_1-missing_0_0": [], "vg-one_rimage_1-missing_0_0": []},
+     ["vg-one", "vg-one_rimage_1", "vg-one_rimage_1-missing_0_0", "vg-one_rmeta_1", "vg-one_rmeta_1-missing_0_0"]),
+    ({"vg-one_rmeta_1": [], "vg-one_rimage_1": []}, ["vg-one", "vg-one_rimage_1", "vg-one_rmeta_1"]),
+    ({"vg-line": ["sda1", "vg-line-missing_0_1"], "vg-line-missing_0_1": []}, ["vg-line", "vg-line-missing_0_1"]),
+    ({"vg-x--missing_0_0": ["sda1"], "vg-snap": ["vg-snap_vorigin", "sda1"], "vg-snap_vorigin": []}, []),
+], ids=["whole", "activated without a disk", "the disk was taken out of the group", "not redundant, activated partial",
+        "volumes that are called alike, or lie on a zero device"])
+def test_an_lvm_volume_that_was_activated_without_a_disk_is_degraded(monkeypatch, tmp_path, changed, degraded):
+    # LVM activates a RAID so by itself (activation_mode = "degraded"), and up to 1.74 nothing said that it lacks a disk.
+    volumes = dict(RAID1, **changed)
+    numbers = {name: "dm-%d" % n for n, name in enumerate(volumes)}
+    devices = tmp_path / "sys" / "class" / "block"
+    for name in ("sda1", "sdb1"):
+        (devices / name).mkdir(parents=True)
+    for name, below in volumes.items():
+        for folder in ("slaves", "dm"):
+            (devices / numbers[name] / folder).mkdir(parents=True)
+        (devices / numbers[name] / "dm" / "name").write_text(name + "\n")
+        for device in (numbers.get(under, under) for under in below):
+            (devices / numbers[name] / "slaves" / device).symlink_to(str(devices / device))
+    monkeypatch.setattr(statblk, "get_partition_parent_name", lambda p: p)
+    redirect_sys_class_block(tmp_path, monkeypatch)
+    assert statblk.lost_disks({}, ["/dev/" + number for number in numbers.values()]) == {
+        "/dev/" + numbers[name]: "DEGRADED" for name in degraded}
+
+
 def test_a_volume_on_a_degraded_array_and_a_lost_disk_reads_the_problem(monkeypatch, tmp_path):
     devices = tmp_path / "sys" / "class" / "block"
     for name in ("dm-0/slaves", "md0/md"):

@@ -873,8 +873,10 @@ def lost_disks(mount_table, block_devices):
 	- A multipath disk with no path left: multipathd cannot remove it while it is in use, and loads it anew with none, so
 	  its `slaves` is empty; its dm/uuid begins with mpath- (measured on kernels 3.10 and 6.1).
 	DEGRADED: it runs without one of its disks, and the kernel says so. A redundant md array, whichever way the disk went (it failed,
-	it was not there at the start, mdadm's udev rule took it out as it left), until a new one is rebuilt; and a btrfs of
-	mount_table that is mounted without one of its devices.
+	it was not there at the start, mdadm's udev rule took it out as it left), until a new one is rebuilt; a btrfs of
+	mount_table that is mounted without one of its devices; and an LVM volume that was activated without one of its disks, as LVM does
+	by itself with a RAID: a device with nothing under it stands in the disk's place, `<volume>_rimage_1-missing_0_0`, or, once the
+	disk was taken out of the group (vgreduce --removemissing), `<volume>_rimage_1` itself, and `_rmeta_1` beside each.
 	A device that holds one of these through others reads as it does, DEGRADED first.
 	Empty where sysfs lists no device at all (a container without it): it was not asked, so it did not say that one is gone."""
 	if not block_devices:
@@ -895,6 +897,8 @@ def lost_disks(mount_table, block_devices):
 			return ''  # macOS
 		if not states and (read_text(os.path.join(sysfs, 'dm', 'uuid')) or '').startswith('mpath-'):
 			return 'UNKNOWN'  # a multipath disk with no path left
+		if not states and re.search(r'(_r(image|meta)_\d+|-missing_\d+_\d+)$', read_text(os.path.join(sysfs, 'dm', 'name')) or ''):
+			return 'DEGRADED'  # LVM's, for a disk that was not there
 		return min(filter(None, states), default='')  # DEGRADED sorts first
 	lost.update((device, state(device)) for device in block_devices if state(device))
 	for devices, missing in btrfs_filesystems():
@@ -1470,10 +1474,10 @@ def start_smartctl(block_devices, timeout):
 
 def start_smartctl_on(disks, timeout):
 	"""Start `smartctl -n standby -H` on each of disks (a /dev path, or None: no disk; a disk twice gets one) that has
-	SMART, on macOS one after the other, every one in one multiCMD call that does not wait: with --sudo (multiCMD.set_sudo) the only call that runs under
-	sudo, so a refresh signs in once (one `sudo -v`), and no call, so no sudo, when no disk needs one. Returns {disk: its
-	Task}, None for a disk where a smartctl older than timeout (STUCK_AGE_WITH_NO_TIMEOUT at 0) is still running
-	(find_stuck_smartctl), which gets no new one."""
+	SMART, every one in one multiCMD call that does not wait, all at once, on macOS one after the other: with --sudo
+	(multiCMD.set_sudo) the only call that runs under sudo, so a refresh signs in once (one `sudo -v`), and no call, so no
+	sudo, when no disk needs one. Returns {disk: its Task}, None for a disk where a smartctl older than timeout
+	(STUCK_AGE_WITH_NO_TIMEOUT at 0) is still running (find_stuck_smartctl), which gets no new one."""
 	smart_infos = {}
 	to_start = []
 	stuck_disks = None
