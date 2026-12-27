@@ -125,3 +125,9 @@ entries go last, in the same commit as the change:
 - Why we had to change: cron cuts a command line at a bare `%` (crontab(5)), so `statblk --check -x FSUSE% || mail ...` runs as `statblk --check -x FSUSE`, an unknown name that `-x` drops without a word: the check stays on, and the mail part is not run.
 - Original design was wrong because: a name that an option's value is written with held a character that the place such a line is kept, a crontab, reads for itself.
 - Lesson: an option's value needs no character that the place a script writes it reads for itself; where the name shown on screen has one, take it without too.
+
+## 2026-12-27 statblk 1.74: a column cut until it says nothing is left out
+- Changed: where the default columns do not fit a terminal even cut to their headings, `UUID`, then `SERIAL`, then `MODEL` are left out of the table, as far as it takes. `-o`, `-R`, JSON and a table that is not cut to a width keep every column.
+- Why we had to change: with `NAME` and `SMART` whole (also new in 1.74), a table of NVMe disks was 82 columns wide on a terminal of 80, and every line wrapped; UUID, serial and model showed a few characters and `..` there.
+- Original design was wrong because: every column was cut alike and none was given up, so a column that said nothing still took its width from the ones that name the disk and what is wrong with it.
+- Lesson: where a table cannot fit, give up whole columns that no cut leaves readable, in an order decided beforehand, before anything that names the thing or says what is wrong with it.

@@ -478,7 +478,54 @@ def test_a_narrow_terminal_shows_which_disk_it_is_and_what_is_wrong_with_it():
     lines = table.splitlines()
     assert lines[2].startswith("nvme10n1p2") and "|FAILED!|" in lines[2], table
     assert lines[3].startswith("c" * 30 + "..|"), table  # a name longer than any kernel's gives way
-    assert "|0d..|" in lines[2]
+
+
+SIX_NVME = [["NAME", "FSTYPE", "SIZE", "FSUSE%", "MOUNTPOINT", "SMART", "LABEL", "UUID", "MODEL", "SERIAL", "DISCARD", "READ",
+             "WRITE"]] + [
+    ["nvme%dn1p1" % n, "xfs", "3.49 TiB", "42%", "/srv/d" + str(n), "OK", "", "0d9a1e5c-3f6b-4d53-9a2e-7a0c1b2d3e4f",
+     "SAMSUNG MZQL23T8HCLS-00A07", "S64HNE0T500123", "Yes", "350 MiB/s", "120 MiB/s"] for n in range(6)]
+NAMED = "NAME,FSTYPE,SIZE,FSUSE%,MOUNTPOINT,SMART,UUID,MODEL,SERIAL,DISCARD,READ,WRITE"
+
+
+def _six_nvme(columns, argv, env=(), out="terminal", labelled=False):
+    """The header of six NVMe rows as main() prints them on a terminal of so many columns (or in a pipe), and each line."""
+    rows = [list(row) for row in SIX_NVME]
+    if labelled:  # with a label the table is 6 wider; without one that column is hidden, as it is empty
+        for row in rows[1:]:
+            row[6] = "data"
+    _code, seen, piped = _on_a_terminal(rows, argv, out=out, columns=columns, env=env)
+    table = seen if out == "terminal" else piped
+    return [name.strip() for name in table.splitlines()[0].split("|")], table.splitlines()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal")
+@pytest.mark.parametrize("columns, labelled, left_out", [
+    (100, False, []),
+    (82, False, []),  # 1.73's table was 77 here, with the names cut to `nv..`
+    (81, False, ["UUID"]),
+    (80, False, ["UUID"]),
+    (80, True, ["UUID", "SERIAL"]),
+    (69, False, ["UUID", "SERIAL", "MODEL"]),
+    (40, False, ["UUID", "SERIAL", "MODEL"]),  # as far as it takes: it wraps still
+], ids=["100", "82", "81", "80", "80 with labels", "69", "40"])
+def test_a_table_too_wide_for_its_terminal_leaves_out_what_would_say_nothing(columns, labelled, left_out):
+    header, lines = _six_nvme(columns, [], labelled=labelled)
+    assert [name for name in ("UUID", "MODEL", "SERIAL") if name not in header] == sorted(left_out, key=["UUID", "MODEL", "SERIAL"].index)
+    assert lines[2].startswith("nvme0n1p1") and "OK" in lines[2]
+    if columns >= 69:
+        assert max(len(line) for line in lines) <= columns, lines
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal")
+@pytest.mark.parametrize("argv, out, env, left_out", [
+    (["-R"], "terminal", {}, []),
+    (["-o", NAMED], "terminal", {}, []),  # asked for by name
+    ([], "pipe", {}, []),  # whole
+    ([], "pipe", {"COLUMNS": "80"}, ["UUID"]),  # cut as on a terminal (watch), and left out as there
+], ids=["-R", "-o", "a pipe", "watch"])
+def test_a_column_is_left_out_only_where_the_table_is_cut_to_a_width(argv, out, env, left_out):
+    header, _lines = _six_nvme(80, argv, env=env, out=out)
+    assert [name for name in ("UUID", "MODEL", "SERIAL") if name not in header] == left_out
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal")

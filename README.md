@@ -58,7 +58,7 @@ By default every column that has data is shown (a column that is empty for every
 | `WRITE` | Write throughput, same as `READ` |
 | `IUSE%` | Inodes used, as `df -i` counts them: at 100% a filesystem takes no new file, however much space is free. Blank where the filesystem has no limit to them, or gives none to go by (btrfs, FAT, exFAT, the kernel's NTFS, Ceph, GPFS, and on macOS); `N/A` on a filesystem that is read-only; `TIMEOUT` and `ERROR` as in `FSUSE%`. The table shows this column only when one is at `--max_use` (90%) or above |
 
-Use `-o` / `--output` to select columns (comma-separated) or `-x` / `--exclude` to omit columns. `FSUSE%` and `IUSE%` are also taken without their `%` (`-x IUSE`): in a crontab `%` needs a backslash. Columns named with `-o` are always shown, even when empty; `--show_empty_columns` keeps empty columns in the default view. JSON output (`-j` / `-J`) always includes every selected column, `IUSE%` too.
+Use `-o` / `--output` to select columns (comma-separated) or `-x` / `--exclude` to omit columns. `FSUSE%` and `IUSE%` are also taken without their `%` (`-x IUSE`): in a crontab `%` needs a backslash. Columns named with `-o` are always shown, even when empty; `--show_empty_columns` keeps empty columns in the default view. JSON output (`-j` / `-J`) always includes every selected column, `IUSE%` too. Where the default columns do not fit a terminal even cut to their headings, `UUID`, then `SERIAL`, then `MODEL` are left out of the table, as far as it takes; `-o` and `-R` keep every column, and so does a table that is not cut to a width (a pipe or a file, without `COLUMNS`).
 
 ### READ / WRITE numbers
 

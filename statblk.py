@@ -1884,6 +1884,29 @@ def uncut_headings(rows):
 		for i, heading in enumerate(rows[0])]
 	return [header] + rows[1:]
 
+# Left out, in this order, of a table that no cutting makes fit its terminal: cut to their headings there, they say nothing (a UUID is
+# `0d..`, a model `Sam..`).
+NARROW_DROPS = ('UUID', 'SERIAL', 'MODEL')
+
+def drop_to_fit(rows, width):
+	"""rows (their headings as uncut_headings made them) without UUID, then SERIAL, then MODEL, as far as it takes for the headings,
+	one column between two of them, to fit width columns: multiCMD's pretty_format_table cuts no column further than to its heading.
+
+	>>> rows = [['NAME     ', 'UUID', 'MODEL'], ['nvme0n1p1', 'a', 'b']]
+	>>> drop_to_fit(rows, 19)
+	[['NAME     ', 'MODEL'], ['nvme0n1p1', 'b']]
+	>>> drop_to_fit(rows, 20) == rows
+	True
+	"""
+	for field in NARROW_DROPS:
+		header = rows[0]
+		if sum(map(len, header)) + len(header) - 1 <= width:
+			break
+		if field in header:
+			i = header.index(field)
+			rows = [row[:i] + row[i + 1:] for row in rows]
+	return rows
+
 def _parse_percent(value):
 	"""FSUSE% or IUSE% cell to an int percent, or None for '', N/A, TIMEOUT or ERROR.
 
@@ -2171,7 +2194,11 @@ def _main():
 				# cut to the width only of a terminal it is written to (multiCMD would take stdin's for a pipe), or where a
 				# program that shows it on one says so by COLUMNS (watch)
 				full = args.full or not (terminal or os.environ.get('COLUMNS'))
-				table = multiCMD.pretty_format_table(safe_rows if full or not safe_rows else uncut_headings(safe_rows),full=full)
+				if safe_rows and not full:
+					safe_rows = uncut_headings(safe_rows)
+					if args.output == "all":  # (-o asked for its columns)
+						safe_rows = drop_to_fit(safe_rows, multiCMD.get_terminal_size()[0])
+				table = multiCMD.pretty_format_table(safe_rows,full=full)
 				if print_period > 0:
 					header = f"Every {print_period:g}s on {socket.gethostname()}: {time.strftime('%Y-%m-%d %H:%M:%S')}"
 					clear = '\033[H\033[J' if redraw else ''
