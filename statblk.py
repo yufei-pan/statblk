@@ -1059,11 +1059,13 @@ def device_names(device):
 	return names
 
 def has_sysfs_device(disk):
-	"""True if the disk is backed by real hardware (sysfs 'device' link).
+	"""True if the disk is backed by real hardware (sysfs 'device' link) that has SMART.
 
-	loop, dm, md, zram and nbd devices have no such link and no SMART data.
+	loop, dm, md, zram and nbd devices have no such link and no SMART data. A CD or DVD drive (SCSI device type 5) has the link and
+	no SMART: smartctl has no verdict for one, and the kernel lists it with a size of 1 GiB while it is empty.
 	"""
-	return os.path.exists(os.path.join('/sys/class/block', os.path.basename(disk), 'device'))
+	device = os.path.join('/sys/class/block', os.path.basename(disk), 'device')
+	return os.path.exists(device) and read_text(os.path.join(device, 'type')) != '5'
 
 def has_smart(parent_name):
 	"""True if SMART should be readable for this disk: a hardware-backed disk
