@@ -1,0 +1,7 @@
+# statblk 1.74: its rows as they stood on the day of its release (2026-12-27)
+
+Moved here word for word from docs/progress.md.
+
+- **The four deferred entries of docs/limitations.md** (what can still read healthy, all as in 1.72): a full btrfs under another mount, a btrfs of several disks that lost one its source does not name, a btrfs root with the source `/dev/root`; a redundant md array that has dropped a disk (`md/degraded` counts them); a multipath disk with no path left (to be measured first); on macOS a nearly full volume over 16 TiB while `diskutil` does not answer. State: not started. From: the build and reviews of 1.73, 2026-12-25, not asked.
+- **A filesystem that is out of inodes reads healthy.** A new column is designed (2026-12-25; the main session's kept notes), not built. State: not started. From: the user, 2026-12-25, typed to chief: "for the reviews and unfinished works, I think we should still finish them."
+- **What other readers found and 1.73 leaves** (looked up in its code on 2026-12-25): the kernel counts a disk's busy time in 32 bits, so the rate since boot is too high after some weeks (a sentence in README, or two samples); a label that is not ASCII ends the table on Python 3.6 without a locale; an unmounted volume loses its FSTYPE, UUID and LABEL where /dev/mapper has nodes and no links; a Ctrl-C in the first millisecond of the program ends in a traceback. State: not started. From: the same words of the user.
