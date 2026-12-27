@@ -97,7 +97,7 @@ def _numbers_and_use(monkeypatch, devices):
     def statvfs(path):
         if isinstance(devices.get(path), FileNotFoundError):
             raise devices[path]
-        return types.SimpleNamespace(f_frsize=4096, f_bsize=4096, f_blocks=1000, f_bfree=600, f_bavail=600)
+        return types.SimpleNamespace(f_frsize=4096, f_bsize=4096, f_blocks=1000, f_bfree=600, f_bavail=600, f_files=0, f_ffree=0)
     monkeypatch.setattr(statblk.os, "statvfs", statvfs)
     monkeypatch.setattr(statblk.os, "stat", stat)
 
@@ -195,7 +195,7 @@ def test_a_mount_that_another_one_covers_is_not_judged_by_the_others_use(monkeyp
     alone = ["--check", "-t", "2", "-D", "sdb1"]
     assert _run(monkeypatch, capsys, alone, run, usage=use) == expected
     assert _run(monkeypatch, capsys, alone + ["-x", "SMART"], run, usage=use) == (
-        (3, [], "", _no_value("FSUSE%")) if cell == "N/A" else expected)
+        (3, [], "", _no_value("FSUSE% or IUSE%")) if cell == "N/A" else expected)
     # -A: an idle device's mount goes, but for one that failed
     assert _run(monkeypatch, capsys, ["-A", "-t", "2"], run, usage=use)[1] == ["sdb1"] * (cell == "ERROR")
 

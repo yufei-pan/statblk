@@ -643,7 +643,7 @@ def _statvfs_with_timeout(mountpoint, timeout, dev=None, whole=False):
 		raise result['error']
 	return result['st']
 
-def get_statvfs_use_size(mountpoint, timeout=None, dev=None, whole=False):
+def get_statvfs_use_size(mountpoint, timeout=None, dev=None, whole=False, inodes=None):
 	"""Return (total_bytes, used_bytes, avail_bytes) like GNU df, or None if
 	statvfs did not answer within `timeout` seconds (None = wait forever).
 	An error statvfs answers with (EIO, a dead FUSE mount, a directory this user cannot search) is raised: it is
@@ -654,6 +654,8 @@ def get_statvfs_use_size(mountpoint, timeout=None, dev=None, whole=False):
 	FSUSE% should be used / (used + avail), matching df Use%.
 	whole: on macOS, count volumes of 2^32 blocks or more in full (macos_whole_counts), where diskutil's figures, which
 	macos_use_size takes, are not there.
+	inodes: a list that gets the inodes used and those free, where the filesystem counts them: not btrfs, FAT or exFAT (0 of 0),
+	nor Ceph or bcachefs (more free than there are).
 	"""
 	if timeout is None:
 		st = _statvfs(mountpoint, dev, whole)
@@ -665,6 +667,8 @@ def get_statvfs_use_size(mountpoint, timeout=None, dev=None, whole=False):
 	total = st.f_blocks * block_size
 	avail = st.f_bavail * block_size
 	used = (st.f_blocks - st.f_bfree) * block_size
+	if inodes is not None and 0 < st.f_files >= st.f_ffree:
+		inodes.extend((st.f_files - st.f_ffree, st.f_ffree))
 	return total, used, avail
 
 def macos_use_size(usage, space):
@@ -1268,7 +1272,8 @@ def parse_smart_health(lines):
 			return 'DENIED'
 	return ''
 
-ALL_OUTPUT_FIELDS = ["NAME", "FSTYPE", "SIZE", "FSUSE%", "MOUNTPOINT", "SMART", "LABEL", "UUID", "MODEL", "SERIAL", "DISCARD", "READ", "WRITE"]
+ALL_OUTPUT_FIELDS = ["NAME", "FSTYPE", "SIZE", "FSUSE%", "MOUNTPOINT", "SMART", "LABEL", "UUID", "MODEL", "SERIAL", "DISCARD", "READ", "WRITE",
+	"IUSE%"]  # (a new one goes last: a script may take -j's by their place)
 
 def resolve_output_fields(output, exclude):
 	"""Selected columns in order: -o (every column for "all") minus -x.
@@ -1314,6 +1319,9 @@ def keep_fstype(device_name, fstype, formated_only, show_squashfs):
 # cd9660), and macOS's /dev. And udf where it is read-only (Windows' and DVDs' images; a stick or a disk can be written to), and on
 # macOS what diskutil calls read-only media.
 ALWAYS_FULL_FSTYPES = {'iso9660', 'cd9660', 'squashfs', 'erofs', 'cramfs', 'devfs'}
+# Those that count inodes with no limit in it: the older ntfs driver gives as many as its table has room for now, and the table
+# grows; zonefs has a file for each zone of the disk, and none is ever free.
+NO_INODE_LIMIT_FSTYPES = {'ntfs', 'zonefs'}
 
 def df_use_percent(used_bytes, avail_bytes):
 	"""FSUSE% like GNU df Use%: used / (used + avail for non-root), rounded
@@ -1692,12 +1700,13 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 				device_properties['MOUNTPOINT'] = mount_entry.MOUNTPOINT
 				statvfs_wait = None if deadline is None else max(_remaining(deadline), STATVFS_MIN_WAIT)
 				space = macos_info.get(device_name, {}).get('SPACE')
+				inodes = []
 				try:
 					if mount_entry.COVERED:
 						raise CoveredMount(f"another filesystem is mounted over {mount_entry.MOUNTPOINT}")
 					usage = get_statvfs_use_size(device_properties['MOUNTPOINT'], timeout=statvfs_wait,
 						dev=mount_entry.DEV if listed else None,  # (GPFS's number is not a listed device's)
-						whole=IS_DARWIN and space is None)
+						whole=IS_DARWIN and space is None, inodes=inodes)
 					not_read = 'TIMEOUT'  # statvfs gave no answer in time
 				except CoveredMount as e:
 					debug_exc('statvfs', e)
@@ -1711,7 +1720,7 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 					# A hung or failing mount: always show it, it's what you'd want to see (-A too). No size was read,
 					# which is not a size of 0, so the row stays and FSUSE% says why it has no number.
 					device_properties['SIZE'] = ''
-					device_properties['FSUSE%'] = not_read
+					device_properties['FSUSE%'] = device_properties['IUSE%'] = not_read
 					output_list.append([device_properties[output_field] for output_field in output_fields])
 					continue
 				size_bytes, used_bytes, avail_bytes = macos_use_size(usage, space)
@@ -1720,6 +1729,9 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 				full_by_design = (mount_entry.FSTYPE in ALWAYS_FULL_FSTYPES or (mount_entry.FSTYPE == 'udf' and mount_entry.READ_ONLY)
 					or macos_info.get(device_name, {}).get('READ_ONLY'))
 				device_properties['FSUSE%'] = 'N/A' if full_by_design else df_use_percent(used_bytes, avail_bytes)
+				# Not on macOS: APFS and HFS+ number their files, and have no table of inodes to use up.
+				limited = inodes and not IS_DARWIN and mount_entry.FSTYPE not in NO_INODE_LIMIT_FSTYPES
+				device_properties['IUSE%'] = 'N/A' if full_by_design else df_use_percent(*inodes) if limited else ''
 				device_properties['SIZE'] = format_size(size_bytes, print_bytes, use_1024)
 				output_list.append([device_properties[output_field] for output_field in output_fields])
 		elif not idle:
@@ -1788,8 +1800,24 @@ def drop_empty_columns(rows):
 	keep = [i for i in range(len(rows[0])) if any(str(row[i]).strip() for row in rows[1:])]
 	return [[row[i] for i in keep] for row in rows]
 
+def drop_low_iuse(rows, max_use):
+	"""Remove IUSE% where no row's is max_use or more: it is news only then, and each column takes from the others' width.
+
+	>>> drop_low_iuse([['NAME', 'IUSE%'], ['sda1', '89%'], ['sda2', 'TIMEOUT']], 90)
+	[['NAME'], ['sda1'], ['sda2']]
+	>>> drop_low_iuse([['NAME', 'IUSE%'], ['sda1', '89%'], ['sda2', '90%']], 90)
+	[['NAME', 'IUSE%'], ['sda1', '89%'], ['sda2', '90%']]
+	"""
+	if not rows or 'IUSE%' not in rows[0]:
+		return rows
+	i = rows[0].index('IUSE%')
+	percents = [_parse_percent(row[i]) for row in rows[1:]]
+	if any(percent is not None and percent >= max_use for percent in percents):
+		return rows
+	return [row[:i] + row[i + 1:] for row in rows]
+
 def _parse_percent(value):
-	"""FSUSE% cell to an int percent, or None for '', N/A, TIMEOUT or ERROR.
+	"""FSUSE% or IUSE% cell to an int percent, or None for '', N/A, TIMEOUT or ERROR.
 
 	>>> _parse_percent('35%'), _parse_percent('N/A'), _parse_percent('TIMEOUT'), _parse_percent('ERROR')
 	(35, None, None, None)
@@ -1799,7 +1827,7 @@ def _parse_percent(value):
 # --check: the columns it looks at, SMART values that are fine ('' = virtual
 # device with no SMART, STANDBY = spun down, checked when next awake), and
 # SMART values that mean the disk wasn't checked.
-CHECK_FIELDS = ('FSUSE%', 'SMART')
+CHECK_FIELDS = ('FSUSE%', 'SMART', 'IUSE%')
 SMART_HEALTHY = ('', 'OK', 'STANDBY')
 SMART_UNKNOWN = ('NO SMARTCTL', 'UNKNOWN', 'DENIED')
 # --check exit status, Nagios-style: problems beat unknowns.
@@ -1810,7 +1838,7 @@ def check_rows(rows, max_use):
 	"""Return (rows to report, exit status) for --check.
 
 	A problem (status 1) is SMART that isn't healthy or unknown (FAILED!,
-	vendor failure text, a hung smartctl, DEGRADED), FSUSE% at or above max_use, or a
+	vendor failure text, a hung smartctl, DEGRADED), FSUSE% or IUSE% at or above max_use, or a
 	mount that timed out. Otherwise SMART that couldn't be read, or a mount
 	whose use statvfs failed to read (FSUSE% ERROR), is reported (status 3),
 	since a blank result would hide that it wasn't checked.
@@ -1823,21 +1851,24 @@ def check_rows(rows, max_use):
 	([['NAME', 'FSUSE%', 'SMART'], ['sdb', '', 'UNKNOWN']], 3)
 	>>> check_rows([rows[0], ['sda3', 'ERROR', 'OK']], 90)
 	([['NAME', 'FSUSE%', 'SMART'], ['sda3', 'ERROR', 'OK']], 3)
+	>>> check_rows([['NAME', 'FSUSE%', 'IUSE%'], ['sda1', '42%', '89%'], ['sda2', '42%', '90%'], ['sda3', '42%', '']], 90)
+	([['NAME', 'FSUSE%', 'IUSE%'], ['sda2', '42%', '90%']], 1)
 	"""
 	if not rows:
 		return rows, CHECK_OK
 	header = rows[0]
-	use_i = header.index('FSUSE%') if 'FSUSE%' in header else None
+	use_is = [header.index(field) for field in ('FSUSE%', 'IUSE%') if field in header]
 	smart_i = header.index('SMART') if 'SMART' in header else None
 	def row_status(row):
-		if use_i is not None:
-			pct = _parse_percent(row[use_i])
-			if row[use_i] == 'TIMEOUT' or (pct is not None and pct >= max_use):
+		uses = [row[i] for i in use_is]
+		for use in uses:
+			pct = _parse_percent(use)
+			if use == 'TIMEOUT' or (pct is not None and pct >= max_use):
 				return CHECK_PROBLEM
 		if smart_i is not None and row[smart_i] not in SMART_HEALTHY:
 			return CHECK_UNKNOWN if row[smart_i] in SMART_UNKNOWN else CHECK_PROBLEM
 		# statvfs failed on the mount: its use was not read (the disk's SMART above still counts)
-		return CHECK_UNKNOWN if use_i is not None and row[use_i] == 'ERROR' else CHECK_OK
+		return CHECK_UNKNOWN if 'ERROR' in uses else CHECK_OK
 	statuses = [row_status(row) for row in rows[1:]]
 	reported = [header] + [row for row, st in zip(rows[1:], statuses) if st != CHECK_OK]
 	if CHECK_PROBLEM in statuses:
@@ -1863,6 +1894,8 @@ def nothing_to_check(table, filters):
 	['-x leaves out both FSUSE% and SMART; leave one in']
 	>>> nothing_to_check([['NAME', 'FSUSE%', 'SMART'], ['loop0', '', ''], ['dm-0', '', '']], [])
 	['no row holds a value in FSUSE% or SMART']
+	>>> nothing_to_check([['NAME', 'FSUSE%', 'SMART', 'IUSE%'], ['loop0', '', '', '']], [])
+	['no row holds a value in FSUSE%, SMART or IUSE%']
 	>>> nothing_to_check([['NAME', 'FSUSE%', 'SMART'], ['loop0', '', ''], ['sda', '', 'OK']], [])
 	[]
 	"""
@@ -1875,7 +1908,7 @@ def nothing_to_check(table, filters):
 		reasons.append(f"no row is left to judge after the filters ({', '.join(filters)})" if filters
 			else "no block device is listed or shown")
 	elif checked and all(row[header.index(field)] in ('', 'N/A') for row in table[1:] for field in checked):
-		reasons.append(f"no row holds a value in {' or '.join(checked)}")
+		reasons.append(f"no row holds a value in {' or '.join(', '.join(checked).rsplit(', ', 1))}")
 	return reasons
 
 def cut_note(command, timeout, returncode=TIMEOUT_RETURNCODE):
@@ -1902,7 +1935,7 @@ def cut_note(command, timeout, returncode=TIMEOUT_RETURNCODE):
 
 def rows_to_objects(rows):
 	"""Turn get_drives_info(print_bytes=True) rows into one dict per row, with
-	SIZE/READ/WRITE as integer bytes and FSUSE% as an integer percent (None
+	SIZE/READ/WRITE as integer bytes and FSUSE% and IUSE% as integer percents (None
 	when empty, N/A, TIMEOUT or ERROR).
 
 	>>> rows_to_objects([['NAME', 'SIZE', 'FSUSE%'], ['sda1', '1000', '35%'], ['sda2', '', 'N/A']])
@@ -1916,7 +1949,7 @@ def rows_to_objects(rows):
 		for field, value in zip(rows[0], row):
 			if field in ('SIZE', 'READ', 'WRITE'):
 				value = int(value) if value.isdigit() else None
-			elif field == 'FSUSE%':
+			elif field in ('FSUSE%', 'IUSE%'):
 				value = _parse_percent(value)
 			obj[field] = value
 		objects.append(obj)
@@ -1930,7 +1963,7 @@ def main():
 	parser = argparse.ArgumentParser(description="Gather disk and partition info for block devices.",
 		epilog="READ/WRITE: the first query shows each device's since-boot average (bytes / time spent on I/O, idle time left out), i.e. its typical work pattern, not a real-time rate; later watch refreshes show live rates (a device that /sys/class/block stops listing for one refresh starts over with its since-boot average when it returns).")
 	parser.add_argument('-j','--json', help="Produce JSON output (list of rows, header first)", action="store_true")
-	parser.add_argument('-J','--json_objects', help="Produce JSON output as a list of objects with numeric SIZE/READ/WRITE (bytes) and FSUSE%% (percent)", action="store_true")
+	parser.add_argument('-J','--json_objects', help="Produce JSON output as a list of objects with numeric SIZE/READ/WRITE (bytes) and FSUSE%%/IUSE%% (percent)", action="store_true")
 	parser.add_argument('-b','--bytes', help="Print the SIZE column in bytes rather than in a human-readable format", action="store_true")
 	parser.add_argument('-H','--si', help="Use powers of 1000 not 1024 for SIZE column", action="store_true")
 	parser.add_argument('-F','-fo','--formated_only', help="Show only formated filesystems", action="store_true")
@@ -1944,8 +1977,8 @@ def main():
 	parser.add_argument('-t','--timeout', help="Set command timeout in seconds (default: 2; 0: no limit, but a disk reads TIMEOUT while another process's smartctl on it has run over 60 s)", default=2, type=float)
 	parser.add_argument('-w','--watch', metavar='SECONDS', type=float, default=None,
 						help="Repeat output every SECONDS (watch mode). Equivalent to a trailing integer positional.")
-	parser.add_argument('--check', help="Health check: print the rows that need attention, and exit 1 if one has a problem (SMART failing, FSUSE%% >= --max_use, hung mount), else 3 if one could not be checked (SMART unreadable, FSUSE%% ERROR), if nothing could be (-x leaves out FSUSE%% and SMART, or the filters leave no row, or no block device is listed, or no row holds a value in FSUSE%% or SMART: said on stderr), or if a command that can hide what is checked did not answer in full, or the mounts could not be read (named on stderr); when all is healthy, print nothing (-j: the header row, -J: []) and exit 0", action="store_true")
-	parser.add_argument('--max_use', metavar='PCT', type=int, default=90, help="FSUSE%% at or above which --check reports a filesystem (default: 90)")
+	parser.add_argument('--check', help="Health check: print the rows that need attention, and exit 1 if one has a problem (SMART failing, FSUSE%% or IUSE%% >= --max_use, hung mount), else 3 if one could not be checked (SMART unreadable, FSUSE%% ERROR), if nothing could be (-x leaves out FSUSE%% and SMART, or the filters leave no row, or no block device is listed, or no row holds a value in a checked column: said on stderr), or if a command that can hide what is checked did not answer in full, or the mounts could not be read (named on stderr); when all is healthy, print nothing (-j: the header row, -J: []) and exit 0", action="store_true")
+	parser.add_argument('--max_use', metavar='PCT', type=int, default=90, help="FSUSE%% or IUSE%% (inodes) at or above which --check reports a filesystem, and at which a table shows the IUSE%% column (default: 90)")
 	parser.add_argument('--sudo', help="Run smartctl as root with sudo, needed for SMART on many systems: one sudo -v a refresh; lsblk, diskutil and mount run as you. Where sudo cannot ask for a password (cron), run as root or as a user whose sudo rules are all NOPASSWD", action="store_true")
 	parser.add_argument('--show_zero_size_devices', help="Show devices with zero size", action="store_true")
 	parser.add_argument('--show_squashfs', help="Show squashfs images on loop devices (snaps, AppImages), hidden by default", action="store_true")
@@ -1983,10 +2016,14 @@ def main():
 	if args.check:
 		if print_period > 0:
 			parser.error("--check runs once and can't be combined with --watch or a trailing interval")
-		# Show why each row failed; -x SMART / -x FSUSE% turns that check off.
+		# Show why each row failed; -x SMART / -x FSUSE% turns that check off, and IUSE% goes with FSUSE% (a filesystem's use is not
+		# to be judged) unless -o names it.
+		shown, excluded = [{x.strip().upper() for x in names.split(',')} for names in (args.output, args.exclude)]
+		if 'FSUSE%' in excluded and 'IUSE%' not in shown:
+			args.exclude += ',IUSE%'
+			excluded.add('IUSE%')
 		if args.output != "all":
-			named = {x.strip().upper() for x in (args.output + ',' + args.exclude).split(',')}
-			args.output += ''.join(',' + field for field in CHECK_FIELDS if field not in named)
+			args.output += ''.join(',' + field for field in CHECK_FIELDS if field not in shown | excluded)
 	multiCMD.set_sudo(args.sudo)
 	# A terminal is redrawn in place (one write, so no flicker); piped output and JSON keep every refresh.
 	terminal = sys.stdout is not None and sys.stdout.isatty()
@@ -2009,7 +2046,7 @@ def main():
 	def cut_hides(command):
 		if patterns or (command == 'mount' and (args.mounted_only or not IS_DARWIN)):
 			return set(CHECK_FIELDS)
-		return {'FSUSE%'} if command == 'mount' else set()
+		return {'FSUSE%', 'IUSE%'} if command == 'mount' else set()
 	try:
 		while True:
 			unanswered = {}
@@ -2041,10 +2078,10 @@ def main():
 				import json
 				print(json.dumps(results, indent=None if print_period > 0 else 1),flush=True)
 			elif not args.check or len(results) > 1:
-				# Hide all-empty columns only for the default column set: an explicit
+				# Hide all-empty columns, and an IUSE% below --max_use, only for the default column set: an explicit
 				# -o asked for them, and JSON keeps a stable schema for scripts.
 				if args.output == "all" and not args.show_empty_columns:
-					results = drop_empty_columns(results)
+					results = drop_empty_columns(drop_low_iuse(results, args.max_use))
 				# JSON output is already escaped by json.dumps; the table is not.
 				safe_rows = [[printable(str(value)) for value in row] for row in results]
 				# cut to the width only of a terminal it is written to (multiCMD would take stdin's for a pipe), or where a

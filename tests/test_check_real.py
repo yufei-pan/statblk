@@ -5,6 +5,7 @@ exit and the rows."""
 import errno
 import json
 import os
+import types
 
 import pytest
 
@@ -30,7 +31,7 @@ def _no_row(filters):
     return f"Nothing was checked: no row is left to judge after the filters ({filters}).\n"
 
 
-def _no_value(columns="FSUSE% or SMART"):
+def _no_value(columns="FSUSE%, SMART or IUSE%"):
     """--check's line when the table has rows but none holds a value in a checked column."""
     return f"Nothing was checked: no row holds a value in {columns}.\n"
 
@@ -725,7 +726,7 @@ def test_check_cut_rule_cell(monkeypatch, capsys, tmp_path, command, columns, fl
     argv = ["--check", "-t", "0.5"] + CUT_COLUMNS[columns] + CUT_FLAGS[flags]
     note = _no_row(CUT_NO_ROW[flags]) if command == "mount" and flags in CUT_NO_ROW else ""
     if command == "mount" and columns == "FSUSE%" and flags not in CUT_NO_ROW:
-        note = _no_value("FSUSE%")  # the mount listed nothing, so no row has a FSUSE% to judge (1.65 said nothing)
+        note = _no_value("FSUSE% or IUSE%")  # the mount listed nothing, so no row has a FSUSE% to judge (1.65 said nothing)
     expected = ((3, [], "", note + _cut_line(command, 0.5, returncode)) if flags in _CUT_COUNTS[(command, columns)]
                 else (0, [], "", ""))
     assert _run(monkeypatch, capsys, argv, run) == expected
@@ -804,9 +805,10 @@ def test_linux_check_v_pattern_that_matches_an_empty_cell_or_more_keeps_the_rows
                                                                                          failing, expected):
     # -o NAME,SMART,FSUSE% leaves one empty cell (FSUSE% of a whole disk) on two rows, sda and sdb, so `^$|a` drops them
     # and every row with an "a"; sdb1 (mounted, no "a" in its cells) stays and is judged. A probe that asked the
-    # pattern whether it matches "" and "a" called this "nothing was checked" (the 1.65 build, a false 3).
+    # pattern whether it matches "" and "a" called this "nothing was checked" (the 1.65 build, a false 3). (-x IUSE%: the
+    # usage faked here has no inodes, which would be an empty cell more.)
     run = _linux(monkeypatch, tmp_path, failing, sdb1_mounted=True)
-    argv = ["--check", "-t", "0.5", "-o", "NAME,SMART,FSUSE%", "-v", "^$|a"]
+    argv = ["--check", "-t", "0.5", "-o", "NAME,SMART,FSUSE%", "-x", "IUSE%", "-v", "^$|a"]
     assert _run(monkeypatch, capsys, argv, run) == expected
 
 
@@ -839,7 +841,7 @@ def _virtual(monkeypatch, tmp_path, failing="/dev/none", disks=False, mountinfo=
 @pytest.mark.parametrize("argv, err", [
     ([], _no_value()),
     (["-P"], _no_value()),  # nothing mounted: -P adds no row
-    (["-x", "SMART"], _no_value("FSUSE%")),
+    (["-x", "SMART"], _no_value("FSUSE% or IUSE%")),
     (["-x", "FSUSE%"], _no_value("SMART")),
     (["-D", "^loop|^zram"], _no_value()),
 ], ids=["plain", "-P", "-x SMART", "-x FSUSE%", "-D pattern"])
@@ -870,7 +872,7 @@ def test_linux_check_of_a_mounted_virtual_device_judges_its_use(monkeypatch, cap
     ("/dev/none", [], (0, [], "", "")),  # the disks are judged: virtual devices beside them change nothing
     ("/dev/sdb", [], (1, ["sdb", "sdb1"], "T\n", "")),
     ("/dev/none", ["-x", "FSUSE%"], (0, [], "", "")),
-    ("/dev/none", ["-x", "SMART"], (3, [], "", _no_value("FSUSE%"))),  # nothing mounted: no FSUSE% anywhere
+    ("/dev/none", ["-x", "SMART"], (3, [], "", _no_value("FSUSE% or IUSE%"))),  # nothing mounted: no FSUSE% anywhere
     ("/dev/sdb", ["-D", "-v", "^sd"], (3, [], "", _no_value())),  # the pattern leaves only the virtual devices
     ("/dev/sda", ["-D", "-v", "^sda|^loop|^zram|^vg"], (0, [], "", "")),  # the failing sda is left out by its name (1.65 kept it: exit 1)
 ], ids=["healthy", "failing disk", "-x FSUSE%", "-x SMART", "-D -v ^sd", "-D -v sda"])
@@ -888,14 +890,14 @@ def test_linux_check_of_a_disk_in_standby_judged_it(monkeypatch, capsys, tmp_pat
     # STANDBY is smartctl's answer (the disk is spun down, checked when next awake): a value, so the run is healthy.
     run = _virtual(monkeypatch, tmp_path, disks=True, smart=smart)
     assert _run(monkeypatch, capsys, ["--check", "-t", "0.5"], run) == (0, [], "", "")
-    assert _run(monkeypatch, capsys, ["--check", "-t", "0.5", "-x", "SMART"], run) == (3, [], "", _no_value("FSUSE%"))
+    assert _run(monkeypatch, capsys, ["--check", "-t", "0.5", "-x", "SMART"], run) == (3, [], "", _no_value("FSUSE% or IUSE%"))
 
 
 def test_mac_check_of_rows_with_no_value_could_not_tell(monkeypatch, capsys):
     # -x SMART leaves FSUSE% alone to judge, and disk0 (the SSD) and its slices are not mounted (1.65: exit 0).
     run = _mac(monkeypatch, "/dev/disk0")
     assert _run(monkeypatch, capsys, ["--check", "-t", "2", "-x", "SMART", "-D", "^/dev/disk0"], run) == (
-        3, [], "", _no_value("FSUSE%"))
+        3, [], "", _no_value("FSUSE% or IUSE%"))
     # the control: disk3's volumes are mounted, so their FSUSE% is judged
     assert _run(monkeypatch, capsys, ["--check", "-t", "2", "-x", "SMART", "-D", "^/dev/disk3"], run) == (0, [], "", "")
 
@@ -1066,7 +1068,7 @@ def test_linux_a_smartctl_that_says_unknown_could_not_tell(monkeypatch, capsys, 
         return healthy(command, *a, **k)
     code, [table], _out, err = _run_tables(monkeypatch, capsys, ["--check", "-t", "2", "-o", "NAME"], run)
     assert (code, err) == (3, "")
-    assert [[row[0], row[-1]] for row in table[1:]] == [["sdb", "UNKNOWN"], ["sdb1", "UNKNOWN"]]
+    assert [[row[0], row[2]] for row in table[1:]] == [["sdb", "UNKNOWN"], ["sdb1", "UNKNOWN"]]
 
 
 NO_MOUNTINFO = "{} could not be read: mounted filesystems may be missing, or listed with no MOUNTPOINT or FSUSE%.\n"
@@ -1107,5 +1109,95 @@ def test_linux_an_image_that_nobody_can_write_has_no_use_to_judge(monkeypatch, c
     _code, [table], _out, _err = _run_tables(monkeypatch, capsys, ["-o", "NAME,FSUSE%"] + argv, run, usage=usage)
     assert ["loop0", "100%" if expected[0] else "N/A"] in table
     # asked for alone, it leaves nothing to judge
-    alone = expected if expected[0] else (3, [], "", _no_value("FSUSE%"))
+    alone = expected if expected[0] else (3, [], "", _no_value("FSUSE% or IUSE%"))
     assert _run(monkeypatch, capsys, ["--check", "-x", "SMART", "-D", "loop0"] + argv, run, usage=usage) == alone
+
+
+# IUSE%: a filesystem whose inodes are used up takes no new file, however much space is free. (blocks, free, free to users; inodes,
+# free) as os.statvfs gives them.
+def _statvfs(blocks=1000, bfree=600, bavail=600, files=0, ffree=0):
+    return lambda path: os.statvfs_result((4096, 4096, blocks, bfree, bavail, files, ffree, ffree, 0, 255))
+
+
+def _asks(monkeypatch, statvfs):
+    real = os.stat
+    monkeypatch.setattr(statblk.os, "statvfs", statvfs)
+    monkeypatch.setattr(statblk.os, "stat", lambda path, *a, **k: types.SimpleNamespace(st_dev=os.makedev(8, 1)) if path == "/"
+                        else real(path, *a, **k))  # the root is the test's sda1
+
+
+NO_LIMIT = 2 ** 64 - 1  # what Ceph gives for the free ones, in Python's terms
+
+
+@pytest.mark.parametrize("fstype, files, ffree, cell, code", [
+    ("ext4", 1000, 0, "100%", 1),  # up to 1.73: FSUSE% 40%, exit 0
+    ("xfs", 1000, 101, "90%", 1),  # rounded up, as df does
+    ("xfs", 1000, 110, "89%", 0),
+    ("btrfs", 0, 0, "", 0),  # none to run out of; FAT and exFAT the same
+    ("ceph", 5000, NO_LIMIT, "", 0),
+    ("ntfs", 1000, 3, "", 0),  # its table grows with the files
+    ("zonefs", 1000, 0, "", 0),  # a file for each zone, always
+    ("iso9660", 1000, 0, "N/A", 0),  # made full, as its FSUSE%
+], ids=["used up", "at the limit", "below", "none", "no limit", "ntfs", "zonefs", "an image"])
+def test_linux_a_filesystem_out_of_inodes_is_a_problem(monkeypatch, capsys, tmp_path, fstype, files, ffree, cell, code):
+    run = _linux(monkeypatch, tmp_path, "/dev/none", sdb1_mounted=True)
+    mountinfo = tmp_path / "mountinfo"
+    mountinfo.write_text(mountinfo.read_text().replace("ext4 /dev/sdb1", fstype + " /dev/sdb1").replace("8:17", "0:41"))
+    sick, well = _statvfs(files=files, ffree=ffree), _statvfs(files=1000, ffree=900)
+    _asks(monkeypatch, lambda path: (sick if path == "/mnt/b" else well)(path))
+    use = statblk.get_statvfs_use_size
+    expected = (1, ["sdb1"], "T\n", "") if code else (0, [], "", "")
+    assert _run(monkeypatch, capsys, ["--check", "-t", "2"], run, usage=use) == expected
+    assert _run(monkeypatch, capsys, ["--check", "-t", "0", "-o", "NAME"], run, usage=use) == expected
+    _code, [table], _out, _err = _run_tables(monkeypatch, capsys, ["-t", "2", "-o", "NAME,MOUNTPOINT,IUSE%"], run, usage=use)
+    assert ["sdb1", "/mnt/b", cell] in table and ["sda1", "/", "10%"] in table
+    # each of the two ways to leave it out: -x IUSE% alone, and -x FSUSE%, which up to 1.73 left a check of SMART alone
+    for leave_out in ("IUSE%", "FSUSE%"):
+        assert _run(monkeypatch, capsys, ["--check", "-t", "2", "-x", leave_out], run, usage=use) == (0, [], "", "")
+    # and a check of the inodes alone
+    alone = ["--check", "-t", "2", "-o", "NAME,IUSE%", "-x", "FSUSE%,SMART"]
+    assert _run(monkeypatch, capsys, alone, run, usage=use) == expected
+
+
+@pytest.mark.parametrize("argv, shown", [
+    ([], True), (["--max_use", "96"], False), (["--max_use", "96", "--show_empty_columns"], True), (["-x", "IUSE%"], False),
+    (["--check"], True), (["-o", "NAME,SIZE"], False),
+], ids=["used up", "below --max_use", "every column", "-x", "--check", "-o without it"])
+def test_the_table_shows_inodes_only_where_they_run_out(monkeypatch, capsys, tmp_path, argv, shown):
+    run = _linux(monkeypatch, tmp_path, "/dev/none")
+    _asks(monkeypatch, _statvfs(files=1000, ffree=50))
+    _code, [table], _out, _err = _run_tables(monkeypatch, capsys, ["-t", "2"] + argv, run, usage=statblk.get_statvfs_use_size)
+    assert ("IUSE%" in table[0]) is shown
+    if shown:
+        assert table[0][-1] == "IUSE%" and [row[-1] for row in table if row[0] == "sda1"] == ["95%"]
+
+
+@pytest.mark.parametrize("flag", ["-j", "-J"])
+def test_json_has_the_inodes_last_always(monkeypatch, capsys, tmp_path, flag):
+    run = _linux(monkeypatch, tmp_path, "/dev/none")
+    _asks(monkeypatch, _statvfs(files=1000, ffree=900))
+    _code, _tables, out, _err = _run_tables(monkeypatch, capsys, ["-t", "2", flag], run, usage=statblk.get_statvfs_use_size)
+    rows = json.loads(out)
+    if flag == "-j":
+        assert rows[0] == statblk.ALL_OUTPUT_FIELDS and rows[0][-1] == "IUSE%"
+        assert [(row[0], row[-1]) for row in rows[1:3]] == [("sda", ""), ("sda1", "10%")]
+    else:
+        assert [(row["NAME"], row["IUSE%"]) for row in rows[:2]] == [("sda", None), ("sda1", 10)]
+
+
+@pytest.mark.parametrize("usage, cell, code", [(EIO, "ERROR", 3), (None, "TIMEOUT", 1)], ids=["EIO", "hangs"])
+def test_a_check_of_inodes_alone_says_that_a_mount_did_not_answer(monkeypatch, capsys, tmp_path, usage, cell, code):
+    run = _linux(monkeypatch, tmp_path, "/dev/none")
+    usage = usage or (lambda mp, **k: None)
+    argv = ["-t", "2", "-o", "NAME,IUSE%", "-x", "FSUSE%,SMART"]
+    assert _run(monkeypatch, capsys, ["--check"] + argv, run, usage=usage) == (code, ["sda1"], "T\n", "")
+    _code, [table], _out, _err = _run_tables(monkeypatch, capsys, argv, run, usage=usage)
+    assert ["sda1", cell] in table
+
+
+def test_mac_has_no_inodes_to_run_out_of(monkeypatch, capsys):
+    run = _mac(monkeypatch, "/dev/none")
+    _asks(monkeypatch, _statvfs(files=1, ffree=0))
+    _code, [table], _out, _err = _run_tables(monkeypatch, capsys, ["-t", "2", "-o", "NAME,FSUSE%,IUSE%"], run,
+                                             usage=statblk.get_statvfs_use_size)
+    assert ["disk3s5", "40%", ""] in table

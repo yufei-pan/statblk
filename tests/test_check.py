@@ -124,9 +124,11 @@ def test_max_use_threshold(monkeypatch):
 
 @pytest.mark.parametrize("argv, output", [
     (["statblk", "--check"], "all"),
-    (["statblk", "--check", "-o", "NAME"], "NAME,FSUSE%,SMART"),
-    (["statblk", "--check", "-o", "NAME,smart"], "NAME,smart,FSUSE%"),
-    (["statblk", "--check", "-o", "NAME", "-x", "SMART"], "NAME,FSUSE%"),
+    (["statblk", "--check", "-o", "NAME"], "NAME,FSUSE%,SMART,IUSE%"),
+    (["statblk", "--check", "-o", "NAME,smart"], "NAME,smart,FSUSE%,IUSE%"),
+    (["statblk", "--check", "-o", "NAME", "-x", "SMART"], "NAME,FSUSE%,IUSE%"),
+    (["statblk", "--check", "-o", "NAME", "-x", "FSUSE%"], "NAME,SMART"),  # no check of the use, of space or inodes
+    (["statblk", "--check", "-o", "NAME,iuse%", "-x", "FSUSE%"], "NAME,iuse%,SMART"),
     (["statblk", "-o", "NAME"], "NAME"),  # no --check: untouched
     (["statblk", "--check", "-o", "ALL"], "all"),  # "all" in any case (1.64: an unknown column ALL)
     (["statblk", "-o", " All "], "all"),

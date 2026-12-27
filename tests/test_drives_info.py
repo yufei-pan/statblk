@@ -340,7 +340,7 @@ def test_exclude_does_not_shrink_later_default_output(monkeypatch):
     rows = statblk.get_drives_info(timeout=2)
     assert rows[0] == [
         "NAME", "FSTYPE", "SIZE", "FSUSE%", "MOUNTPOINT", "SMART", "LABEL",
-        "UUID", "MODEL", "SERIAL", "DISCARD", "READ", "WRITE",
+        "UUID", "MODEL", "SERIAL", "DISCARD", "READ", "WRITE", "IUSE%",
     ]
 
 
