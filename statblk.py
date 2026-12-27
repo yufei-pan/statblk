@@ -313,7 +313,7 @@ B;$-a.01hCH;M_oI'cJj#_kspMd&8G4Y^YY,4E&h!Z/ZA"H39'13]nX@9I4^cYpE/ru;'b@BY-njrdj%
 s;=-CFY7G3HeLO2Co-jOF[O'''
 	exec(zlib.decompress(base64.a85decode(_SRC_B85)).decode("utf-8"), multiCMD.__dict__)
 
-version = '1.74'
+version = '1.75'
 VERSION = version
 __version__ = version
 COMMIT_DATE = '2026-12-27'
@@ -334,6 +334,7 @@ IS_DARWIN = (sys.platform == "darwin")
 MOUNTINFO_PATH = '/proc/self/mountinfo'
 SYS_DEV_BLOCK = '/sys/dev/block'  # a link to its device for each block device, named by its number (major:minor)
 SYS_FS_BTRFS = '/sys/fs/btrfs'  # a folder for each mounted btrfs, with links to its devices
+SYS_FS_EXT4 = '/sys/fs/ext4'  # a folder for each mounted ext4, named as its device is
 _DEBUG_MODE = False
 LSBLK_PAIR_RE = re.compile(r'(\w+)="([^"]*)"')
 # Output columns that come (at least partly) from the lsblk call on Linux.
@@ -548,9 +549,6 @@ def get_macos_diskutil_info(timeout=0, unanswered=None):
 			value = parse_bytes_from_diskutil_size(current.get(size_key))
 			if size_bytes is None:
 				size_bytes = value
-		# (total, free) bytes of the volume (of its container on APFS, as statvfs counts), None where diskutil gives none
-		space = tuple(parse_bytes_from_diskutil_size(current.get(f"Container {part} Space") or current.get(f"Volume {part} Space"))
-			for part in ("Total", "Free"))
 		# Nobody can write to it (a compressed .dmg, a locked card). An APFS snapshot (the system volume's, disk3s1s1) says so of
 		# itself, on a container that is written to.
 		read_only = (current.get("Media Read-Only") or current.get("Read-Only Media")) == "Yes" and not re.search(r"s\d+s\d+$", devnode)
@@ -575,7 +573,6 @@ def get_macos_diskutil_info(timeout=0, unanswered=None):
 			discard = "N/A"
 		info_map[devnode] = {
 			"SIZE_BYTES": size_bytes,
-			"SPACE": None if None in space else space,
 			"READ_ONLY": read_only,
 			"FSTYPE": fstype,
 			"UUID": uuid,
@@ -597,24 +594,37 @@ _HUNG_STATVFS = {}
 # known to hang adds nothing). Network mounts add their round trip (not measured here).
 STATVFS_MIN_WAIT = 0.5
 
-class CoveredMount(OSError):
-	"""The mount's path does not lead to it: another filesystem is mounted over it or over a folder above it (covered_mounts),
-	or it was unmounted since the mounts were read (_statvfs)."""
-
-def _statvfs(mountpoint, dev, whole=False):
-	"""os.statvfs of the filesystem of device number dev (None: whichever is there). It goes by the path, where another
-	filesystem answers, or nothing is, once it was unmounted or mounted over since the mounts were read: CoveredMount then.
-	whole: macos_whole_counts."""
+def _statvfs(mountpoint, dev=None):
+	"""os.statvfs of the filesystem of device number dev (None: whichever is at mountpoint), on macOS with its counts of blocks whole.
+	macOS's statvfs(3) asks statfs(2), which counts in 64 bits, and keeps 32 of them (Apple's Libc, emulated/statvfs.c): a volume over
+	16 TiB at 4 KiB a block reads 16 TiB less. statfs is asked itself here, as os.statvfs does from Python 3.13 on (gh-87804), and
+	believed where it agrees in what statvfs keeps. Else statvfs's answer stands (a Python without ctypes)."""
+	st = os.statvfs(mountpoint)
+	# stat tells two things that statvfs does not: an XFS that shut itself down (statvfs answers from memory as before, stat fails with
+	# EIO: measured on kernels 3.10 and 6.1), and that this filesystem was unmounted since the mounts were read
+	if dev is not None and os.stat(mountpoint).st_dev != dev:
+		raise FileNotFoundError(f"another filesystem is at {mountpoint!r}")
+	if not IS_DARWIN:
+		return st
 	try:
-		st = os.statvfs(mountpoint)
-		if dev is None or os.stat(mountpoint).st_dev == dev:
-			return macos_whole_counts(mountpoint, st) if whole else st
-	except FileNotFoundError:
-		if dev is None:
-			raise
-	raise CoveredMount(f"another filesystem, or nothing, is at {mountpoint!r}")
+		import ctypes
+		import struct
+		libc = ctypes.CDLL(None)
+		# on x86-64 the plain name is an older call's, with another struct
+		statfs = getattr(libc, 'statfs$INODE64', None) or libc.statfs
+		answer = ctypes.create_string_buffer(4096)  # struct statfs of sys/mount.h: 2168 bytes
+		if statfs(os.fsencode(mountpoint), answer) == 0:
+			# uint32_t f_bsize, int32_t f_iosize, uint64_t f_blocks, f_bfree, f_bavail, ...
+			block_size, _io_size, blocks, free, avail = struct.unpack_from('=IiQQQ', answer)
+			if block_size == st.f_frsize and blocks % 2 ** 32 == st.f_blocks % 2 ** 32:
+				fields = list(st)
+				fields[2:5] = blocks, free, avail
+				return os.statvfs_result(fields)
+	except Exception as e:
+		debug_exc('statfs', e)
+	return st
 
-def _statvfs_with_timeout(mountpoint, timeout, dev=None, whole=False):
+def _statvfs_with_timeout(mountpoint, timeout, dev=None):
 	"""_statvfs that gives up after `timeout` seconds (dead NFS/CIFS server).
 
 	Returns None on timeout. The blocked thread can't be cancelled, so it is
@@ -637,7 +647,7 @@ def _statvfs_with_timeout(mountpoint, timeout, dev=None, whole=False):
 	done.acquire()
 	def run():
 		try:
-			result['st'] = _statvfs(mountpoint, dev, whole)
+			result['st'] = _statvfs(mountpoint, dev)
 		except Exception as e:
 			result['error'] = e
 		finally:
@@ -650,25 +660,24 @@ def _statvfs_with_timeout(mountpoint, timeout, dev=None, whole=False):
 		raise result['error']
 	return result['st']
 
-def get_statvfs_use_size(mountpoint, timeout=None, dev=None, whole=False, inodes=None):
+def get_statvfs_use_size(mountpoint, timeout=None, dev=None, inodes=None):
 	"""Return (total_bytes, used_bytes, avail_bytes) like GNU df, or None if
 	statvfs did not answer within `timeout` seconds (None = wait forever).
 	An error statvfs answers with (EIO, a dead FUSE mount, a directory this user cannot search) is raised: it is
-	no size of 0. So is one where the filesystem at mountpoint is not dev's (_statvfs).
+	no size of 0. dev: the filesystem's device number, where it is known: FileNotFoundError where another one is at mountpoint, and an
+	XFS that shut itself down raises EIO only with it (_statvfs).
 
 	used = (f_blocks - f_bfree) * frsize  — actual allocated blocks, not counting
 	root-reserved space as used. avail = f_bavail * frsize (space non-root can use).
 	FSUSE% should be used / (used + avail), matching df Use%.
-	whole: on macOS, count volumes of 2^32 blocks or more in full (macos_whole_counts), where diskutil's figures, which
-	macos_use_size takes, are not there.
 	inodes: a list that gets the inodes used and those free, where the filesystem counts them: not btrfs, FAT or exFAT (0 of 0),
 	nor one that says more are free than there are (WSL's /mnt/c), nor Ceph, whose 2^64-1 free ones are -1 here: Python reads each count
 	as a signed number.
 	"""
 	if timeout is None:
-		st = _statvfs(mountpoint, dev, whole)
+		st = _statvfs(mountpoint, dev)
 	else:
-		st = _statvfs_with_timeout(mountpoint, timeout, dev, whole)
+		st = _statvfs_with_timeout(mountpoint, timeout, dev)
 		if st is None:
 			return None
 	block_size = st.f_frsize if st.f_frsize > 0 else st.f_bsize
@@ -678,48 +687,6 @@ def get_statvfs_use_size(mountpoint, timeout=None, dev=None, whole=False, inodes
 	if inodes is not None and st.f_files > 0 and 0 <= st.f_ffree <= st.f_files:
 		inodes.extend((st.f_files - st.f_ffree, st.f_ffree))
 	return total, used, avail
-
-def macos_use_size(usage, space):
-	"""usage (get_statvfs_use_size's), or the same from space, diskutil's (total, free) bytes of the volume, where statvfs's
-	total is short of it by 2^32 blocks, or a multiple of that: macOS's statvfs counts blocks in 32 bits, so a volume over
-	16 TiB at 4 KiB a block reads 16 TiB less (measured on macOS 26 with its Python 3.9.6: an empty one of 20 TiB read 4 TiB,
-	94% used). Short by any other figure is no such count: diskutil's is the whole container's, and a volume can have a quota.
-
-	>>> macos_use_size((1000, 350, 650), (1000, 650)), macos_use_size((1000, 350, 650), None)
-	((1000, 350, 650), (1000, 350, 650))
-	>>> macos_use_size((1000, 350, 600), (1000, 650))  # the same total: statvfs's, which leaves out what only root may write
-	(1000, 350, 600)
-	>>> macos_use_size((4397836754944, 4098847424512, 298989330432), (21990022799360, 21987870756864))
-	(21990022799360, 2152042496, 21987870756864)
-	>>> macos_use_size((10 ** 12, 10 ** 12, 0), (4 * 10 ** 12, 3 * 10 ** 12))  # a quota of 1 TB in a container of 4, used up
-	(1000000000000, 1000000000000, 0)
-	"""
-	if space and space[0] > usage[0] and (space[0] - usage[0]) % (2 ** 32 * 512) == 0:  # (512 bytes: the smallest block)
-		total, free = space
-		return total, total - free, free
-	return usage
-
-def macos_whole_counts(mountpoint, st):
-	"""st, os.statvfs's answer on macOS, with its counts of blocks whole. macOS's statvfs(3) asks statfs(2), which counts in 64
-	bits, and keeps 32 of them (Apple's Libc, emulated/statvfs.c). statfs is asked itself here, as os.statvfs does from Python 3.13
-	on (gh-87804), and believed where it agrees in what statvfs keeps. Else st as it is (a Python without ctypes)."""
-	try:
-		import ctypes
-		import struct
-		libc = ctypes.CDLL(None)
-		# on x86-64 the plain name is an older call's, with another struct
-		statfs = getattr(libc, 'statfs$INODE64', None) or libc.statfs
-		answer = ctypes.create_string_buffer(4096)  # struct statfs of sys/mount.h: 2168 bytes
-		if statfs(os.fsencode(mountpoint), answer) == 0:
-			# uint32_t f_bsize, int32_t f_iosize, uint64_t f_blocks, f_bfree, f_bavail, ...
-			block_size, _io_size, blocks, free, avail = struct.unpack_from('=IiQQQ', answer)
-			if block_size == st.f_frsize and blocks % 2 ** 32 == st.f_blocks % 2 ** 32:
-				fields = list(st)
-				fields[2:5] = blocks, free, avail
-				return os.statvfs_result(fields)
-	except Exception as e:
-		debug_exc('statfs', e)
-	return st
 
 def read_discard_support(sysfs_block_path):
 	if not sysfs_block_path or not os.path.isdir(sysfs_block_path):
@@ -818,19 +785,22 @@ def covered_mounts(lines):
 
 	The kernel walks a path folder by folder, and goes on in what is mounted on each. So a mount is reached where its parent is,
 	where the parent has no other mount on a folder on the way, and where nothing is mounted on the mount itself. What is mounted
-	over / is never reached, and covers nothing: a path starts at the root, and looks at no mount there.
+	over / is never reached, and covers nothing: a path starts at the root, and looks at no mount there. A kernel can have two at one place
+	(one that propagates under another; seen on 3.10 and 6.1): a path reaches the first.
 
 	>>> root, data, below, over = '20 1 8:1 / / rw', '21 20 8:2 / /a rw', '22 21 8:3 / /a/b rw', '23 20 8:4 / /c/d rw'
 	>>> covered_mounts([root, data, below, over])
 	set()
 	>>> sorted(covered_mounts([root, data, below, over, '24 21 0:9 / /a rw', '25 20 0:9 / /c rw']))  # over /a, and over /c
 	['21', '22', '23']
+	>>> sorted(covered_mounts([root, data, '26 20 0:9 / /a rw', '27 26 8:3 / /a/b rw']))  # two at /a, and one on the second
+	['26', '27']
 	"""
 	mounts = {}
 	for line in lines:
 		mount, parent, _number, _root, point = (line.split(' ', 5) + [''] * 5)[:5]
 		mounts[mount] = (None if parent == mount else parent, point)  # (the first root of all is its own parent)
-	places = set(mounts.values())
+	places = {place: mount for mount, place in reversed(list(mounts.items()))}  # (the first at each)
 	# Those below another mount of the same parent: sorted, they follow it. (No look at each folder on the way: the kernel sets no
 	# limit to a path here, and one 100,000 folders deep took 17 s.)
 	below, top = set(), ('', '')
@@ -851,7 +821,7 @@ def covered_mounts(lines):
 		way = reached.get(mount, True)
 		for mount in reversed(chain):
 			parent, point = mounts[mount]
-			way = parent not in mounts if point == '/' else way and (parent, point + '/') not in below
+			way = parent not in mounts if point == '/' else way and (parent, point + '/') not in below and places[parent, point] == mount
 			reached[mount] = way
 	return {mount for mount, (parent, point) in mounts.items() if not reached[mount] or (point != '/' and (mount, point) in places)}
 
@@ -908,8 +878,12 @@ def lost_disks(mount_table, block_devices):
 	- A multipath disk with no path left: multipathd cannot remove it while it is in use, and loads it anew with none, so
 	  its `slaves` is empty; its dm/uuid begins with mpath- (measured on kernels 3.10 and 6.1).
 	DEGRADED: it runs without one of its disks, and the kernel says so. A redundant md array, whichever way the disk went (it failed,
-	it was not there at the start, mdadm's udev rule took it out as it left), until a new one is rebuilt; and a btrfs of
-	mount_table that is mounted without one of its devices.
+	it was not there at the start, mdadm's udev rule took it out as it left), until a new one is rebuilt; a btrfs of
+	mount_table that is mounted without one of its devices; and an LVM volume that was activated without one of its disks, as LVM does
+	by itself with a RAID: a device with nothing under it stands in the disk's place, `<volume>_rimage_1-missing_0_0`, or, once the
+	disk was taken out of the group (vgreduce --removemissing), `<volume>_rimage_1` itself, and `_rmeta_1` beside each. One that nothing
+	lies on (`holders`) is no part of a volume: LVM can leave it there once the disk is back (from its source: it looks for the one to
+	remove by the group's and the volume's plain names, where the device's name has each hyphen of them twice).
 	A device that holds one of these through others reads as it does, DEGRADED first.
 	Empty where sysfs lists no device at all (a container without it): it was not asked, so it did not say that one is gone."""
 	if not block_devices:
@@ -926,6 +900,9 @@ def lost_disks(mount_table, block_devices):
 		slaves = os.path.join(sysfs, 'slaves')
 		try:
 			states = [state('/dev/' + name) if os.path.exists(os.path.join(slaves, name)) else 'UNKNOWN' for name in os.listdir(slaves)]
+			if (not states and re.search(r'(_r(image|meta)_\d+|-missing_\d+_\d+)$', read_text(os.path.join(sysfs, 'dm', 'name')) or '')
+					and os.listdir(os.path.join(sysfs, 'holders'))):
+				return 'DEGRADED'  # LVM's, for a disk that was not there
 		except OSError:
 			return ''  # macOS
 		if not states and (read_text(os.path.join(sysfs, 'dm', 'uuid')) or '').startswith('mpath-'):
@@ -938,6 +915,17 @@ def lost_disks(mount_table, block_devices):
 				if device in mount_table:
 					lost.setdefault(device, 'DEGRADED')
 	return lost
+
+def ext4_errors():
+	"""{device: 'FS ERRORS'} for each mounted ext4 (and ext2 and ext3, where the ext4 driver mounts them) in which the kernel has
+	found an error since its last e2fsck. The count is kept on the disk, so it outlives a reboot and a new mount (but where the disk
+	took no write any more), and a whole e2fsck sets it to 0. Nothing else says it on every kernel: after an error an ext4 goes on, or takes no more writes (errors=remount-ro, a
+	journal that could not be written), and then its mount still says rw, its own options too on newer kernels."""
+	try:
+		names = os.listdir(SYS_FS_EXT4)
+	except OSError:
+		return {}  # no ext4 is mounted, or macOS
+	return {'/dev/' + name: 'FS ERRORS' for name in names if read_int(os.path.join(SYS_FS_EXT4, name, 'errors_count')) > 0}
 
 def _real_device(source):
 	"""A mount source under /dev with its symlinks resolved (/dev/mapper/vg-lv to /dev/dm-0); any other source as it
@@ -1494,10 +1482,10 @@ def start_smartctl(block_devices, timeout):
 
 def start_smartctl_on(disks, timeout):
 	"""Start `smartctl -n standby -H` on each of disks (a /dev path, or None: no disk; a disk twice gets one) that has
-	SMART, every one in one multiCMD call that does not wait: with --sudo (multiCMD.set_sudo) the only call that runs under
-	sudo, so a refresh signs in once (one `sudo -v`), and no call, so no sudo, when no disk needs one. Returns {disk: its
-	Task}, None for a disk where a smartctl older than timeout (STUCK_AGE_WITH_NO_TIMEOUT at 0) is still running
-	(find_stuck_smartctl), which gets no new one."""
+	SMART, every one in one multiCMD call that does not wait, all at once, on macOS one after the other: with --sudo
+	(multiCMD.set_sudo) the only call that runs under sudo, so a refresh signs in once (one `sudo -v`), and no call, so no
+	sudo, when no disk needs one. Returns {disk: its Task}, None for a disk where a smartctl older than timeout
+	(STUCK_AGE_WITH_NO_TIMEOUT at 0) is still running (find_stuck_smartctl), which gets no new one."""
 	smart_infos = {}
 	to_start = []
 	stuck_disks = None
@@ -1510,9 +1498,10 @@ def start_smartctl_on(disks, timeout):
 		if os.path.realpath(disk) not in stuck_disks:
 			to_start.append(disk)
 	if to_start:
-		# max_threads=0: all at once, as one call each did (a call that does not wait runs one at a time by default)
+		# max_threads=0: all at once. On macOS one after the other: disk0 and the APFS containers on it are one SSD, which takes one
+		# smartctl at a time; a second one says "IOCreatePlugInInterfaceForService failed" (measured on macOS 26 with smartctl 7.5)
 		tasks = multiCMD.run_commands([f'{SMARTCTL_PATH} -n standby -H {disk}' for disk in to_start], timeout=timeout,
-			max_threads=0, quiet=True, wait_for_return=False, return_object=True)
+			max_threads=1 if IS_DARWIN else 0, quiet=True, wait_for_return=False, return_object=True)
 		smart_infos.update(zip(to_start, tasks))
 	return smart_infos
 
@@ -1537,7 +1526,7 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 
 	A mounted filesystem whose disk has left the system (lost_disks) has its row too, with SMART UNKNOWN: its FSUSE% is
 	what the kernel remembers. A volume on such a disk reads UNKNOWN too, and a redundant array or a btrfs that runs without one of
-	its disks DEGRADED, where its own disk's SMART says nothing worse.
+	its disks DEGRADED, else an ext4 that has errors FS ERRORS (ext4_errors), where its own disk's SMART says nothing worse.
 
 	smartctl starts only on the disks of the rows that survive the filters known before the starts: -M, a -D pattern, -v
 	with no pattern and, for an unmounted device, -A's idle and (on Linux, without show_zero_size_devices) a size of 0
@@ -1578,6 +1567,8 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 	# starts (its --timeout, or with no limit at -t 0), so none is left running when the refresh ends but a stuck one.
 	mount_table = parseMount(timeout, unanswered=unanswered)
 	lost = lost_disks(mount_table, block_devices)
+	# DEGRADED stays: an ext4's error can be years old, and must not hide that the array under it has lost a disk since
+	lost.update((device, errors) for device, errors in ext4_errors().items() if lost.get(device) != 'DEGRADED')
 	target_devices = set(block_devices).union(lost)
 	if pseudo:
 		target_devices.update(mount_table.keys())
@@ -1741,21 +1732,18 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 					continue
 				device_properties['MOUNTPOINT'] = mount_entry.MOUNTPOINT
 				statvfs_wait = None if deadline is None else max(_remaining(deadline), STATVFS_MIN_WAIT)
-				space = macos_info.get(device_name, {}).get('SPACE')
 				inodes = []
-				try:
-					if mount_entry.COVERED:
-						raise CoveredMount(f"another filesystem is mounted over {mount_entry.MOUNTPOINT!r}")
-					usage = get_statvfs_use_size(device_properties['MOUNTPOINT'], timeout=statvfs_wait,
-						dev=mount_entry.DEV if listed else None,  # (GPFS's number is not a listed device's)
-						whole=IS_DARWIN and space is None, inodes=inodes)
-					not_read = 'TIMEOUT'  # statvfs gave no answer in time
-				except CoveredMount as e:
-					debug_exc('statvfs', e)
-					usage, not_read = None, 'N/A'  # out of reach: no use to judge, and no fault
-				except Exception as e:
-					debug_exc('statvfs', e)
-					usage, not_read = None, 'ERROR'  # statvfs answered with an error
+				usage, not_read = None, 'N/A'  # covered: out of reach, no use to judge, and no fault
+				dev = mount_entry.DEV if listed else None  # (GPFS's number is not a listed device's)
+				if not mount_entry.COVERED:
+					try:
+						usage = get_statvfs_use_size(mount_entry.MOUNTPOINT, timeout=statvfs_wait, dev=dev, inodes=inodes)
+						not_read = 'TIMEOUT'  # statvfs gave no answer in time
+					except Exception as e:
+						debug_exc('statvfs', e)
+						# statvfs or stat answered with an error; a disk's filesystem that is not there was unmounted since the mounts were read
+						if dev is None or not isinstance(e, FileNotFoundError):
+							not_read = 'ERROR'
 				if usage is None:
 					if idle and not_read == 'N/A':
 						continue
@@ -1765,7 +1753,7 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 					device_properties['FSUSE%'] = device_properties['IUSE%'] = not_read
 					output_list.append([device_properties[output_field] for output_field in output_fields])
 					continue
-				size_bytes, used_bytes, avail_bytes = macos_use_size(usage, space)
+				size_bytes, used_bytes, avail_bytes = usage
 				if idle or (size_bytes == 0 and not show_zero_size_devices):
 					continue
 				full_by_design = (mount_entry.FSTYPE in ALWAYS_FULL_FSTYPES or (mount_entry.FSTYPE == 'udf' and mount_entry.READ_ONLY)
@@ -1935,7 +1923,7 @@ def check_rows(rows, max_use):
 	"""Return (rows to report, exit status) for --check.
 
 	A problem (status 1) is SMART that isn't healthy or unknown (FAILED!,
-	vendor failure text, a hung smartctl, DEGRADED), FSUSE% or IUSE% at or above max_use, or a
+	vendor failure text, a hung smartctl, DEGRADED, FS ERRORS), FSUSE% or IUSE% at or above max_use, or a
 	mount that timed out. Otherwise SMART that couldn't be read, or a mount
 	whose use statvfs failed to read (FSUSE% ERROR), is reported (status 3),
 	since a blank result would hide that it wasn't checked.
@@ -2081,7 +2069,7 @@ def _main():
 	parser.add_argument('-t','--timeout', help=f"Set command timeout in seconds (default: {TIMEOUT_DEFAULT}, with --check {CHECK_TIMEOUT_DEFAULT}; 0: no limit, but a disk reads TIMEOUT while another smartctl of root's or yours has run on it over 60 s)", default=None, type=float)
 	parser.add_argument('-w','--watch', metavar='SECONDS', type=float, default=None,
 						help="Repeat output every SECONDS (watch mode). Equivalent to a trailing integer positional.")
-	parser.add_argument('--check', help="Health check: print the rows that need attention, and exit 1 if one has a problem (SMART failing or DEGRADED, FSUSE%% or IUSE%% >= --max_use, hung mount), else 3 if one could not be checked (SMART unreadable, FSUSE%% ERROR), if nothing could be (-x leaves out FSUSE%% and SMART, or the filters leave no row, or no block device is listed, or no row holds a value in a checked column: said on stderr), or if a command that can hide what is checked did not answer in full, or the mounts could not be read (named on stderr); when all is healthy, print nothing (-j: the header row, -J: []) and exit 0", action="store_true")
+	parser.add_argument('--check', help="Health check: print the rows that need attention, and exit 1 if one has a problem (SMART failing, DEGRADED or FS ERRORS, FSUSE%% or IUSE%% >= --max_use, hung mount), else 3 if one could not be checked (SMART unreadable, FSUSE%% ERROR), if nothing could be (-x leaves out FSUSE%% and SMART, or the filters leave no row, or no block device is listed, or no row holds a value in a checked column: said on stderr), or if a command that can hide what is checked did not answer in full, or the mounts could not be read (named on stderr); when all is healthy, print nothing (-j: the header row, -J: []) and exit 0", action="store_true")
 	parser.add_argument('--max_use', metavar='PCT', type=int, default=90, help="FSUSE%% or IUSE%% (inodes) at or above which --check reports a filesystem, and at which a table shows the IUSE%% column (default: 90)")
 	parser.add_argument('--sudo', help="Run smartctl as root with sudo, needed for SMART on many systems: one sudo -v a refresh; lsblk, diskutil and mount run as you. Where sudo cannot ask for a password (cron), run as root or as a user whose sudo rules are all NOPASSWD", action="store_true")
 	parser.add_argument('--show_zero_size_devices', help="Show devices with zero size", action="store_true")

@@ -110,12 +110,13 @@ def _numbers_and_use(monkeypatch, devices):
     monkeypatch.setattr(statblk.os, "stat", stat)
 
 
-def test_a_path_with_nothing_there_is_a_covered_mount_only_where_a_disk_holds_the_mount(tmp_path):
-    gone = str(tmp_path / "gone\x1b[2J")
-    with pytest.raises(statblk.CoveredMount, match=r"gone\\x1b\[2J'$"):  # quoted: it goes to --debug
-        statblk.get_statvfs_use_size(gone, dev=os.makedev(8, 17))
-    with pytest.raises(FileNotFoundError):  # btrfs, a network mount: nothing says whose the path was
-        statblk.get_statvfs_use_size(gone)
+def test_a_mount_point_with_another_filesystem_is_named_in_quotes(tmp_path):
+    there = tmp_path / "there\x1b[2J"
+    there.mkdir()
+    number = os.stat(str(there)).st_dev
+    assert statblk.get_statvfs_use_size(str(there), dev=number)
+    with pytest.raises(FileNotFoundError, match=r"there\\x1b\[2J'$"):  # (it goes to --debug)
+        statblk.get_statvfs_use_size(str(there), dev=number + 1)
 
 
 @pytest.mark.parametrize("argv", [[], ["-P"]], ids=" ".join)
@@ -126,9 +127,9 @@ def test_a_source_with_a_node_that_sysfs_does_not_list_is_not_a_lost_disk(monkey
     run = _host(monkeypatch, tmp_path, ROOT + "120 99 239:150 / /scratch rw - gpfs /dev/zz-gpfs rw\n")
     _numbers_and_use(monkeypatch, {"/": os.makedev(8, 1), "/scratch": os.makedev(0, 50)})
     argv = ["-t", "2"] + argv
-    assert _run(monkeypatch, capsys, ["--check"] + argv, run, usage=statblk.get_statvfs_use_size) == (0, [], "", "")
-    _code, [table], _out, _err = _run_tables(monkeypatch, capsys, argv + ["-o", "NAME,FSUSE%"], run,
-                                             usage=statblk.get_statvfs_use_size)
+    use = statblk.get_statvfs_use_size
+    assert _run(monkeypatch, capsys, ["--check"] + argv, run, usage=use) == (0, [], "", "")
+    _code, [table], _out, _err = _run_tables(monkeypatch, capsys, argv + ["-o", "NAME,FSUSE%"], run, usage=use)
     assert (["zz-gpfs", "40%"] in table) is ("-P" in argv)
 
 
@@ -189,19 +190,27 @@ def test_a_volume_on_a_disk_that_has_left_the_system_is_unknown(monkeypatch, cap
     assert _run(monkeypatch, capsys, ["--check", "-M", "-t", "2"], run) == expected
 
 
-@pytest.mark.parametrize("at_the_path, cell, expected", [
-    (os.makedev(8, 17), "40%", (0, [], "", "")),
-    (os.makedev(0, 41), "N/A", (0, [], "", "")),  # an NFS or autofs /home over the disk's own
-    (os.makedev(8, 1), "N/A", (0, [], "", "")),  # unmounted since the mounts were read: the path is the root filesystem's
-    (OSError(errno.ENOENT, "No such file or directory"), "N/A", (0, [], "", "")),  # under a mount on a folder above it
-    (OSError(errno.EIO, "Input/output error"), "ERROR", (3, ["sdb1"], "T\n", "")),  # an xfs that shut itself down
-], ids=["its own", "covered", "unmounted", "hidden", "stat fails"])
-def test_a_mount_that_another_one_covers_is_not_judged_by_the_others_use(monkeypatch, capsys, tmp_path, at_the_path, cell,
-                                                                         expected):
+SDB1 = "120 99 8:17 / /data rw,relatime - ext4 /dev/sdb1 rw\n"
+
+
+ON_BTRFS = SDB1.replace("8:17", "0:41").replace("ext4", "btrfs")
+GONE = FileNotFoundError(errno.ENOENT, "No such file or directory")
+
+
+@pytest.mark.parametrize("lines, at_the_path, cell, expected", [
+    (SDB1, os.makedev(8, 17), "40%", (0, [], "", "")),
+    (ON_BTRFS, os.makedev(0, 42), "40%", (0, [], "", "")),  # a btrfs has numbers of its own: none to go by
+    (SDB1 + "130 120 0:41 / /data rw - nfs4 server:/export rw\n", os.makedev(0, 41), "N/A", (0, [], "", "")),
+    (SDB1, os.makedev(8, 1), "N/A", (0, [], "", "")),  # since the mounts were read: the path is the root filesystem's
+    (SDB1, GONE, "N/A", (0, [], "", "")),
+    (ON_BTRFS, GONE, "ERROR", (3, ["sdb1"], "T\n", "")),  # no number of a disk's says that it is one: a FUSE mount answers what it likes
+    # an xfs that shut itself down: statvfs answers as before, stat does not (measured on kernels 3.10 and 6.1)
+    (SDB1.replace("ext4", "xfs"), OSError(errno.EIO, "Input/output error"), "ERROR", (3, ["sdb1"], "T\n", "")),
+], ids=["its own", "its own, btrfs", "covered", "unmounted", "unmounted, its folder gone", "nothing there", "stat fails"])
+def test_a_mount_that_its_path_does_not_lead_to_is_not_judged(monkeypatch, capsys, tmp_path, lines, at_the_path, cell, expected):
     # statvfs goes by the path: up to 1.72 a covered mount's row showed, and was judged by, the use of the one over it.
     # Nothing on the host is ill then, so --check stays 0; the disk's SMART is judged as before.
-    run = _host(monkeypatch, tmp_path, ROOT + "120 99 8:17 / /data rw,relatime - ext4 /dev/sdb1 rw\n",
-                numbers=(("8:1", "sda1"), ("8:17", "sdb1")))
+    run = _host(monkeypatch, tmp_path, ROOT + lines, numbers=(("8:1", "sda1"), ("8:17", "sdb1")))
     _numbers_and_use(monkeypatch, {"/": os.makedev(8, 1), "/data": at_the_path})
     use = statblk.get_statvfs_use_size
     assert _run(monkeypatch, capsys, ["--check", "-t", "2"], run, usage=use) == expected
@@ -247,6 +256,23 @@ def test_covered_mounts_are_those_the_kernel_does_not_reach():
     assert statblk.covered_mounts(alike) == {"4", "6", "7"}
 
 
+def test_of_two_mounts_at_one_place_a_path_reaches_the_first(monkeypatch, capsys, tmp_path):
+    # As kernels list them (seen on 3.10 and 6.1), but for the names, where a tree propagates under a mount and its root is itself mounted over:
+    # /a/x led to sdb1's filesystem, and sdb2's row had its use too.
+    lines = ("89 95 0:40 / /a/x rw,relatime - btrfs /dev/sdb1 rw,seclabel\n"
+             "93 100 0:43 / /m/x rw,relatime shared:69 - tmpfs under rw,seclabel\n"
+             "94 93 0:44 / /m/x rw,relatime shared:70 - btrfs /dev/sdb2 rw,seclabel\n"
+             "95 100 0:43 / /a/x rw,relatime master:69 - tmpfs under rw,seclabel\n"
+             "96 95 0:44 / /a/x rw,relatime master:70 - btrfs /dev/sdb2 rw,seclabel\n")
+    run = _host(monkeypatch, tmp_path, ROOT + lines)
+    monkeypatch.setattr(statblk, "get_blocks", lambda: ["/dev/sda", "/dev/sda1", "/dev/sdb", "/dev/sdb1", "/dev/sdb2"])
+    use = lambda path, **k: FULL if path == "/a/x" else (1000, 400, 600)  # noqa: E731
+    assert _run(monkeypatch, capsys, ["--check", "-t", "2"], run, usage=use) == (1, ["sdb1"], "T\n", "")
+    _code, [table], _out, _err = _run_tables(monkeypatch, capsys, ["-P", "-t", "2", "-o", "NAME,FSUSE%,MOUNTPOINT"], run, usage=use)
+    assert sorted(row for row in table if "x" in row[2]) == [
+        ["sdb1", "96%", "/a/x"], ["sdb2", "40%", "/m/x"], ["sdb2", "N/A", "/a/x"], ["under", "N/A", "/a/x"], ["under", "N/A", "/m/x"]]
+
+
 def test_a_mount_point_very_far_down_takes_no_time():
     # The kernel lists a path of any length. The time is this process's own, so a loaded host adds none.
     deep = "/a" * 100000
@@ -254,15 +280,6 @@ def test_a_mount_point_very_far_down_takes_no_time():
     started = time.process_time()
     assert statblk.covered_mounts(lines) == {"101"}
     assert time.process_time() - started < 5
-
-
-def test_debug_quotes_the_mount_point(monkeypatch, capsys, tmp_path):
-    lines = "120 99 0:41 / /srv/\x1b[2J rw - tmpfs a rw\n" "130 120 0:42 / /srv/\x1b[2J rw - tmpfs b rw\n"
-    run = _host(monkeypatch, tmp_path, ROOT + lines)
-    monkeypatch.setattr(statblk, "_DEBUG_MODE", False)  # --debug sets it for good
-    _code, _names, _out, err = _run(monkeypatch, capsys, ["-P", "-t", "2", "--debug"], run)
-    assert "mounted over '/srv/\\x1b[2J'" in err
-    assert "\x1b" not in err
 
 
 @pytest.mark.parametrize("maker, name", [(0, "sdb1"), (os.getuid(), "sdb1"), (os.getuid() + 1, "fuse.fuse2fs#/dev/sdb1")],
@@ -403,6 +420,69 @@ def test_a_btrfs_mounted_without_one_of_its_devices_is_degraded(monkeypatch, cap
     assert ["sdb1", cell] in table
 
 
+def _ext4(monkeypatch, tmp_path, counts):
+    """/sys/fs/ext4 with a folder for each device of counts, which gives its errors_count."""
+    top = tmp_path / "sys" / "fs" / "ext4"
+    (top / "features").mkdir(parents=True)
+    for name, count in counts.items():
+        (top / name).mkdir()
+        (top / name / "errors_count").write_text("%d\n" % count)
+    monkeypatch.setattr(statblk, "SYS_FS_EXT4", str(top), raising=False)
+
+
+# What a kernel said of an ext4 after its disk answered a write with an error: its line of mountinfo, but for the names.
+EXT4_READ_ONLY = {
+    "kernel 3.10": "120 99 8:17 / /data rw,relatime shared:67 - ext4 /dev/sdb1 ro,seclabel,errors=remount-ro,data=ordered\n",
+    "kernel 6.1": "120 99 8:17 / /data rw,relatime shared:169 - ext4 /dev/sdb1 rw,errors=remount-ro\n",
+}
+EXT4_NUMBERS = (("8:1", "sda1"), ("8:17", "sdb1"))
+
+
+@pytest.mark.parametrize("argv", [[], ["-P"], ["-M"], ["-F"], ["-B"], ["-D", "sdb"], ["data"], ["-x", "FSUSE"]], ids=" ".join)
+@pytest.mark.parametrize("kernel", sorted(EXT4_READ_ONLY))
+def test_an_ext4_with_errors_is_a_problem(monkeypatch, capsys, tmp_path, kernel, argv):
+    # Up to 1.74 it exited 0: its use still reads, and its disk may be healthy.
+    run = _host(monkeypatch, tmp_path, ROOT + EXT4_READ_ONLY[kernel], numbers=EXT4_NUMBERS)
+    _ext4(monkeypatch, tmp_path, {"sda1": 0, "sdb1": 24})
+    assert _run(monkeypatch, capsys, ["--check", "-t", "2"] + argv, run) == (1, ["sdb1"], "T\n", "")
+    _code, [table], _out, _err = _run_tables(monkeypatch, capsys, ["-t", "2", "-o", "NAME,FSUSE%,MOUNTPOINT,SMART"], run)
+    assert table[1:] == [["sda", "", "", "OK"], ["sda1", "35%", "/", "OK"], ["sdb", "", "", "OK"], ["sdb1", "35%", "/data", "FS ERRORS"]]
+
+
+@pytest.mark.parametrize("lines", [
+    "120 99 8:17 / /data rw,relatime - ext4 /dev/sdb1 rw,errors=remount-ro\n",
+    "120 99 8:17 / /data ro,relatime - ext4 /dev/sdb1 ro\n",  # mounted read-only on purpose, or an image that nobody can write to
+    "120 99 8:17 / /data ro,relatime - ext4 /dev/sdb1 ro\n" "121 99 8:17 /a /srv rw,relatime - ext4 /dev/sdb1 ro\n",  # remounted so
+    "120 99 8:17 / /data ro,relatime - ext4 /dev/sdb1 rw\n",  # a read-only bind mount
+], ids=["written to", "read-only", "remounted read-only, and a bind mount", "a read-only bind mount"])
+def test_an_ext4_that_is_read_only_on_purpose_has_no_errors(monkeypatch, capsys, tmp_path, lines):
+    run = _host(monkeypatch, tmp_path, ROOT + lines, numbers=EXT4_NUMBERS)
+    _ext4(monkeypatch, tmp_path, {"sda1": 0, "sdb1": 0})
+    assert _run(monkeypatch, capsys, ["--check", "-t", "2"], run) == (0, [], "", "")
+
+
+@pytest.mark.parametrize("line, count, failing, argv, expected, cell", [
+    ("", {"sdb1": 1}, "/dev/none", [], (1, ["sdb1"], "T\n", ""), ["sdb1", "FS ERRORS"]),
+    (LOST["ext4"], {"sdzz1": 3}, "/dev/none", [], (1, ["sdzz1"], "T\n", ""), ["sdzz1", "FS ERRORS"]),
+    (EXT4_READ_ONLY["kernel 6.1"], {"sdb1": 1}, "/dev/sdb", [], (1, ["sdb", "sdb1"], "T\n", ""), ["sdb1", "FAILED!"]),
+    (EXT4_READ_ONLY["kernel 6.1"], {"sdb1": 1}, "/dev/none", ["-x", "SMART"], (0, [], "", ""), ["sdb1", "FS ERRORS"]),
+], ids=["mounted in another namespace alone", "its disk has left the system", "its disk fails", "-x SMART"])
+def test_an_ext4_with_errors_beside_other_faults(monkeypatch, capsys, tmp_path, line, count, failing, argv, expected, cell):
+    run = _host(monkeypatch, tmp_path, ROOT + line, numbers=EXT4_NUMBERS, failing=failing)
+    _ext4(monkeypatch, tmp_path, count)
+    assert _run(monkeypatch, capsys, ["--check", "-t", "2"] + argv, run) == expected
+    _code, [table], _out, _err = _run_tables(monkeypatch, capsys, ["-t", "2", "-o", "NAME,SMART"], run)
+    assert cell in table
+
+
+def test_an_old_error_of_an_ext4_does_not_hide_that_its_array_is_degraded(monkeypatch, capsys, tmp_path):
+    run = _host(monkeypatch, tmp_path, ROOT + EXT4_READ_ONLY["kernel 6.1"], numbers=EXT4_NUMBERS)
+    _ext4(monkeypatch, tmp_path, {"sdb1": 1})
+    monkeypatch.setattr(statblk, "lost_disks", lambda *a: {"/dev/sdb1": "DEGRADED"})  # (sdb1 stands for the array)
+    code, [table], _out, _err = _run_tables(monkeypatch, capsys, ["--check", "-t", "2", "-o", "NAME,SMART", "-x", "FSUSE"], run)
+    assert (code, table[1:]) == (1, [["sdb1", "DEGRADED"]])
+
+
 @pytest.mark.parametrize("degraded, missing_slave, expected", [
     ("0\n", False, (0, [], "", "")),
     ("1\n", False, (1, ["md0", "md0p1", "dm-0"], "T\n", "")),  # mdadm took the disk out as it left, or it failed and is in it still
@@ -434,6 +514,45 @@ def test_an_array_that_runs_without_one_of_its_disks_is_degraded(monkeypatch, ca
     assert (code, sorted(names), out, err) == (expected[0], sorted(expected[1]), expected[2], expected[3])
     assert _run(monkeypatch, capsys, ["--check", "-M", "-t", "2"], run) == (
         expected if not expected[0] else (expected[0], ["dm-0"], "T\n", ""))
+
+
+# What LVM makes of a RAID 1 `vg/one` on two disks: a data and a metadata device for each, by name, with what is under it.
+RAID1 = {"vg-one": ["vg-one_rmeta_0", "vg-one_rimage_0", "vg-one_rmeta_1", "vg-one_rimage_1"],
+         "vg-one_rmeta_0": ["sda1"], "vg-one_rimage_0": ["sda1"], "vg-one_rmeta_1": ["sdb1"], "vg-one_rimage_1": ["sdb1"]}
+
+
+@pytest.mark.parametrize("changed, degraded", [
+    ({}, []),
+    ({"vg-one_rmeta_1": ["vg-one_rmeta_1-missing_0_0"], "vg-one_rimage_1": ["vg-one_rimage_1-missing_0_0"],
+      "vg-one_rmeta_1-missing_0_0": [], "vg-one_rimage_1-missing_0_0": []},
+     ["vg-one", "vg-one_rimage_1", "vg-one_rimage_1-missing_0_0", "vg-one_rmeta_1", "vg-one_rmeta_1-missing_0_0"]),
+    ({"vg-one_rmeta_1": [], "vg-one_rimage_1": []}, ["vg-one", "vg-one_rimage_1", "vg-one_rmeta_1"]),
+    ({"vg-line": ["sda1", "vg-line-missing_0_1"], "vg-line-missing_0_1": []}, ["vg-line", "vg-line-missing_0_1"]),
+    ({"vg-x--missing_0_0": ["sda1"], "vg-snap": ["vg-snap_vorigin", "sda1"], "vg-snap_vorigin": []}, []),
+    ({"vg-one_rmeta_1-missing_0_0": [], "vg-one_rimage_1-missing_0_0": []}, []),
+], ids=["whole", "activated without a disk", "the disk was taken out of the group", "not redundant, activated partial",
+        "volumes that are called alike, or lie on a zero device", "the disk is back, and what stood in its place still there"])
+def test_an_lvm_volume_that_was_activated_without_a_disk_is_degraded(monkeypatch, tmp_path, changed, degraded):
+    # LVM activates a RAID so by itself (activation_mode = "degraded"), and up to 1.74 nothing said that it lacks a disk.
+    volumes = dict(RAID1, **changed)
+    numbers = {name: "dm-%d" % n for n, name in enumerate(volumes)}
+    devices = tmp_path / "sys" / "class" / "block"
+    for name in ("sda1", "sdb1"):
+        (devices / name).mkdir(parents=True)
+    for name in volumes:
+        for folder in ("slaves", "holders", "dm"):
+            (devices / numbers[name] / folder).mkdir(parents=True)
+        (devices / numbers[name] / "dm" / "name").write_text(name + "\n")
+    for name, below in volumes.items():
+        for under in below:
+            device = numbers.get(under, under)
+            (devices / numbers[name] / "slaves" / device).symlink_to(str(devices / device))
+            if under in numbers:
+                (devices / device / "holders" / numbers[name]).symlink_to(str(devices / numbers[name]))
+    monkeypatch.setattr(statblk, "get_partition_parent_name", lambda p: p)
+    redirect_sys_class_block(tmp_path, monkeypatch)
+    assert statblk.lost_disks({}, ["/dev/" + number for number in numbers.values()]) == {
+        "/dev/" + numbers[name]: "DEGRADED" for name in degraded}
 
 
 def test_a_volume_on_a_degraded_array_and_a_lost_disk_reads_the_problem(monkeypatch, tmp_path):
