@@ -1834,6 +1834,12 @@ SMART_UNKNOWN = ('NO SMARTCTL', 'UNKNOWN', 'DENIED')
 CHECK_OK, CHECK_PROBLEM, CHECK_UNKNOWN = 0, 1, 3
 EXIT_PIPE_CLOSED = 141  # the reader went away (`statblk | head`): 128 + SIGPIPE, as a shell reports it
 
+# --timeout where none is given. 2 for a table somebody waits for. A check calls what does not answer in time a problem (TIMEOUT), and
+# a healthy disk that is busy (a scrub, at the hour of the nightly check) lets smartctl's commands wait behind its queue: 30 is what
+# the kernel gives a command to a SCSI, SATA or NVMe disk before it takes it for lost (SD_TIMEOUT, nvme_core.io_timeout). It costs a
+# healthy host nothing: the check ends when the last answer is in.
+TIMEOUT_DEFAULT, CHECK_TIMEOUT_DEFAULT = 2, 30
+
 def check_rows(rows, max_use):
 	"""Return (rows to report, exit status) for --check.
 
@@ -1974,7 +1980,7 @@ def main():
 	parser.add_argument('-P','--pseudo', help="Include file systems that are on no block device as well (tmpfs / nfs / cifs / zfs etc.)", action="store_true")
 	parser.add_argument('-o','--output', help="Specify which output columns to print.Use comma to separate columns. default: all available", default="all", type=str)
 	parser.add_argument('-x','--exclude', help="Specify which output columns to exclude.Use comma to separate columns. default: none", default="", type=str)
-	parser.add_argument('-t','--timeout', help="Set command timeout in seconds (default: 2; 0: no limit, but a disk reads TIMEOUT while another process's smartctl on it has run over 60 s)", default=2, type=float)
+	parser.add_argument('-t','--timeout', help=f"Set command timeout in seconds (default: {TIMEOUT_DEFAULT}, with --check {CHECK_TIMEOUT_DEFAULT}; 0: no limit, but a disk reads TIMEOUT while another process's smartctl on it has run over 60 s)", default=None, type=float)
 	parser.add_argument('-w','--watch', metavar='SECONDS', type=float, default=None,
 						help="Repeat output every SECONDS (watch mode). Equivalent to a trailing integer positional.")
 	parser.add_argument('--check', help="Health check: print the rows that need attention, and exit 1 if one has a problem (SMART failing, FSUSE%% or IUSE%% >= --max_use, hung mount), else 3 if one could not be checked (SMART unreadable, FSUSE%% ERROR), if nothing could be (-x leaves out FSUSE%% and SMART, or the filters leave no row, or no block device is listed, or no row holds a value in a checked column: said on stderr), or if a command that can hide what is checked did not answer in full, or the mounts could not be read (named on stderr); when all is healthy, print nothing (-j: the header row, -J: []) and exit 0", action="store_true")
@@ -1994,6 +2000,8 @@ def main():
 	except ImportError:
 		pass
 	args = parser.parse_args()
+	if args.timeout is None:
+		args.timeout = CHECK_TIMEOUT_DEFAULT if args.check else TIMEOUT_DEFAULT
 	# -o takes "all" in any case, as it takes the column names (1.64 read "ALL" as an unknown column).
 	if args.output.strip().lower() == "all":
 		args.output = "all"

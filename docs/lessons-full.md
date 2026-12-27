@@ -113,3 +113,9 @@ entries go last, in the same commit as the change:
 - Why we had to change: an ext4 whose inodes were used up refused every new file at 40% of its space, and `--check` exited 0. The statvfs it had made already held the answer.
 - Original design was wrong because: "how full it is" was read as "how many of its blocks are used", the figure `df` shows without being asked for the other.
 - Lesson: list all that a thing can run out of, and judge each, before its check calls it healthy. A new judgement in an old check follows the switches that are there: who turned off the check of a filesystem's use gets no new one of it. And before it judges every host, read what each kind of filesystem puts in the field: some fill it with a figure that is always "used up".
+
+## 2026-12-27 statblk 1.74: a limit that ends in a verdict is not the one that keeps a screen quick
+- Changed: `--check` with no `-t` waits up to 30 s for `lsblk`, `smartctl` and `statvfs` (2 before); a table and watch mode wait 2 as before.
+- Why we had to change: a `smartctl` that has not answered at the limit reads `TIMEOUT`, which the check counts as a failing disk. smartctl's commands are not queued beside a disk's other I/O but wait for it, so on a disk busy with a scrub, at the hour when the nightly check runs, a healthy one could need more than 2 s.
+- Original design was wrong because: one default served two uses. 2 s was chosen for a person in front of a table, where a late cell costs a glance; in the check the same limit decides that a disk is broken.
+- Lesson: where running out of time is itself a verdict, take the limit from what the thing may need while it is healthy (30 s: the kernel's own limit for a disk's command), and keep the short one for the use where somebody waits.

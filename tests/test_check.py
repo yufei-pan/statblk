@@ -291,3 +291,13 @@ NO_VALUE = "no row holds a value in FSUSE% or SMART"
         "column order", "no checked column", "no row", "no valid field"])
 def test_nothing_to_check_judges_a_row_only_by_a_value(table, reasons):
     assert statblk.nothing_to_check(table, []) == reasons
+
+
+@pytest.mark.parametrize("argv, timeout", [
+    (["--check"], 30), (["--check", "-t", "2"], 2), (["--check", "-t", "0"], 0), ([], 2), (["-t", "5"], 5), (["-w", "1"], 2),
+], ids=["--check", "--check -t 2", "--check -t 0", "table", "table -t 5", "watch"])
+def test_a_check_waits_longer_than_a_table(monkeypatch, argv, timeout):
+    # A disk busy with a scrub can keep smartctl waiting past 2 s: up to 1.73 it read TIMEOUT, and the nightly check exited 1.
+    monkeypatch.setattr(statblk.time, "sleep", lambda s: (_ for _ in ()).throw(KeyboardInterrupt()))
+    _, seen, _ = _run_main(monkeypatch, ["statblk"] + argv)
+    assert seen["timeout"] == timeout
