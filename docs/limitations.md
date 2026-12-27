@@ -14,7 +14,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   - A second one now and then: `-w` refreshes under `--sudo` that come faster than sudo starts smartctl; a smartctl that
     started late under the open-file limit and was stopped younger than `--timeout`; a `/proc` scan that ran out of file
     descriptors; a library caller's call at `-t 0` within 60 s of one that left a stuck one (it starts another, and waits
-    for that one with no limit).
+    for that one with no limit); a stuck smartctl that another user runs without `sudo`, which from 1.74 on does not count, so
+    each further user who runs statblk may add one more, once.
   - The other way round: at `-t 0`, another healthy smartctl of root's or your own older than 60 s makes its disk read
     `TIMEOUT`, so `--check` exits 1, where 1.70 and 1.71 read the disk's own answer (with a limit, one older than `-t` has
     done so since 1.58: 2 s by default, 30 s under `--check` from 1.74 on).
@@ -31,7 +32,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   2026-12-15 (not the user's words; the user may reverse them, and was to be told, as they
   touch the release gate of 2026-11-09). Undo: "bring back a record of the disks whose smartctl a refresh could not end", or
   "take the 60-second age rule at -t 0 out of statblk again". Joined from two entries in 1.73; that every refresh on macOS leaves one
-  more: C1347, 2026-12-25, a chief's decision too. Undo: "statblk must not leave a stuck smartctl behind on macOS".
+  more: C1347, 2026-12-25, a chief's decision too. Undo: "statblk must not leave a stuck smartctl behind on macOS". Another
+  user's stuck smartctl (1.74): C1598, 2026-12-27, a chief's decision too. Undo: "count every user's smartctl again".
 
 ### `--check` does not judge a whole disk whose size reads zero
 - Kind: known limitation
@@ -86,6 +88,35 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: an operator reports it, or lsblk's answer comes before the starts for another reason.
 - Approved: chief's decision C804, 2026-12-15 (not the user's words; the user may reverse it): option (A), a known
   limitation with the README sentence 1.72 has. Undo: "wait for lsblk before statblk starts smartctl".
+
+### A btrfs mounted without one of its disks reads healthy before Linux 5.6
+- Kind: known limitation
+- What the operator sees: on such a kernel (CentOS 7's 3.10) `statblk --check` exits 0 where a btrfs on several disks was
+  mounted with `-o degraded` and one of them is missing, as in 1.73. From Linux 5.6 on 1.74 says `DEGRADED`, exit 1.
+- The way out: statbtrfs tells it on every kernel.
+- Why: measured on CentOS 7: the mount's options say `degraded` also where every disk is there, as with an `/etc/fstab` that
+  keeps the option, and `/sys` says nothing. It would take a question to the filesystem itself.
+- Revisit when: somebody runs btrfs on such a kernel, and not statbtrfs.
+- Approved: chief's decision C1598, 2026-12-27, not the user's words. To undo, the user says: "exit 3 wherever the degraded option
+  stands".
+
+### `/` on a btrfs that no mount names, beside another such one
+- Kind: known limitation
+- What the operator sees: where the kernel itself mounted `/` (its source is `/dev/root`) and a second btrfs is mounted in another
+  namespace alone, `/` has a row only with `-P`, so a full one passes `--check`, as in 1.73. With one such filesystem 1.74
+  finds it.
+- Why: nothing in `/proc` or `/sys` says which of the two is `/`.
+- Revisit when: somebody meets it.
+- Approved: chief's decision C1598, 2026-12-27, not the user's words. To undo, the user says: "look by the device number".
+
+### The rate since boot of a disk that has been busy for weeks reads too high
+- Kind: known limitation
+- What the operator sees: READ and WRITE in the first table of a run are averages over the time that the disk was busy since boot, and
+  the kernel gives that time in 32 bits of milliseconds: after 49.7 days of it, it begins again at 0, and the averages read too
+  high. The live rates of `-w` are right. So in every version.
+- Why: the kernel gives no other figure, and two looks a moment apart would make every run slower.
+- Revisit when: a kernel counts it in 64 bits.
+- Approved: chief's decision C1598, 2026-12-27, not the user's words. To undo, the user says: "blank the rate after 49 days".
 
 ### An ext4 that the kernel made read-only can read healthy
 - Kind: deferred
