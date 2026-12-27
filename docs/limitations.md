@@ -118,8 +118,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: a kernel counts it in 64 bits.
 - Approved: chief's decision C1598, 2026-12-27, not the user's words. To undo, the user says: "blank the rate after 49 days".
 
-### An LVM RAID whose disk failed in use, and is still in the system, can read healthy
-- Kind: deferred
+### An LVM RAID whose disk failed in use, and is still in the system, reads healthy
+- Kind: known limitation
 - What the operator sees: a disk under an LVM RAID answers with errors while the volume is in use, and the kernel goes on without
   it. Where the disk stays in the system and its SMART is `OK`, `statblk --check` exits 0, as every version (from the sources, not
   run). One that was activated without a disk is `DEGRADED` from 1.75 on, and one whose disk has left the system `UNKNOWN` from
@@ -127,5 +127,18 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - The way out: `lvs -a -o name,lv_health_status`, or `dmsetup status --target raid` (an `A` for each disk that is in use, a `D` for
   one that failed), as root.
 - Why: a volume of LVM's own RAID has no `md/degraded` in `/sys`, and `/sys` says nothing else of it. It would take one more command,
-  as root.
-- Revisit when: the next version.
+  as root, at every run; LVM's own dmeventd writes such a failure to the system log by default (`raid_fault_policy = "warn"`).
+- Revisit when: somebody runs LVM RAID and relies on statblk for it.
+- Approved: chief's decision C1627, 2026-12-27, not the user's words. The user did not ask for it. To undo, the user says: "1.76 runs
+  dmsetup status --target raid where statblk runs as root".
+
+### A btrfs, FAT or other filesystem that the kernel made read-only can read healthy
+- Kind: known limitation
+- What the operator sees: after an error it takes no more writes, and `statblk --check` exits 0, as in every version. An ext4 reads
+  `FS ERRORS` from 1.75 on, an XFS that shut itself down `ERROR`.
+- The way out: statbtrfs for a btrfs; `findmnt -o TARGET,VFS-OPTIONS,FS-OPTIONS` shows `rw` beside `ro`.
+- Why: only ext4 keeps a count in `/sys`. `rw` beside `ro` also stands where somebody remounted a filesystem read-only that has a
+  second mount.
+- Revisit when: somebody meets it.
+- Approved: chief's decision C1627, 2026-12-27, not the user's words. The user did not ask for it. To undo, the user says: "judge rw
+  beside ro".
