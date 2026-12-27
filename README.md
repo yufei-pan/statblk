@@ -56,7 +56,7 @@ By default every column that has data is shown (a column that is empty for every
 | `DISCARD` | TRIM / discard support |
 | `READ` | Read throughput: the device's since-boot average on the first query, the live rate on later watch refreshes (see [READ / WRITE numbers](#read--write-numbers)) |
 | `WRITE` | Write throughput, same as `READ` |
-| `IUSE%` | Inodes used, as `df -i` counts them: at 100% a filesystem takes no new file, however much space is free. Blank where the filesystem has no limit to them, or gives none (btrfs, FAT, exFAT, NTFS, and on macOS); otherwise as `FSUSE%`. The table shows this column only when one is at `--max_use` (90%) or above |
+| `IUSE%` | Inodes used, as `df -i` counts them: at 100% a filesystem takes no new file, however much space is free. Blank where the filesystem has no limit to them, or gives none (btrfs, FAT, exFAT, the kernel's NTFS, and on macOS); `TIMEOUT`, `ERROR` and `N/A` as in `FSUSE%`. The table shows this column only when one is at `--max_use` (90%) or above |
 
 Use `-o` / `--output` to select columns (comma-separated) or `-x` / `--exclude` to omit columns. Columns named with `-o` are always shown, even when empty; `--show_empty_columns` keeps empty columns in the default view. JSON output (`-j` / `-J`) always includes every selected column, `IUSE%` too.
 
@@ -68,7 +68,7 @@ The first query (a single run, or the first refresh of watch mode) does **not** 
 - a snap or disk image written once at install time can show a very high WRITE (e.g. 1 GiB/s), because all of its writes happened in one short burst;
 - a device with no I/O since boot shows `0 B/s`, so `-A` on a single run lists the devices that have done any I/O since boot. One that moved bytes in 0 ms of counted time has no rate to show (every md array on an older kernel, such as CentOS 7's 3.10, which counts no time for them): it is blank, and `-A` lists it too.
 
-The kernel counts the time of every request separately, so a device with many requests in flight at once (e.g. NVMe under load) reports more busy time than wall-clock time, and its average reads lower than its real transfer speed.
+The kernel counts the time of every request separately, so a device with many requests in flight at once (e.g. NVMe under load) reports more busy time than wall-clock time, and its average reads lower than its real transfer speed. The kernel gives that time in 32 bits of milliseconds, which start again from 0 after 49.7 days of such time (a disk with many requests in flight gets there in fewer days): from then on the average reads too high.
 
 From the second watch refresh on, READ / WRITE are **live rates**: bytes transferred during the last interval divided by the wall-clock time of that interval. `-J` gives the same values as bytes per second. READ / WRITE are blank (`null` in `-J`) where statblk has none to read: on macOS, for a `-P` filesystem (it has no device), for a device whose `stat` cannot be read, for a partition of an NVMe disk under the kernel's own multipath (the kernel counts only the whole disk's I/O there), on a first query for a direction that moved bytes in 0 ms, and, for the direction whose counter went back (the other keeps its rate), for one refresh after the counter went back between two samples of the device (it was removed and added again under its name in between, or the counter wrapped). A device that `/sys/class/block` stops listing for one refresh starts over when it returns: it shows its since-boot average again, as the first query does. A device the table only hides keeps its counter: it shows the rate over the last interval (`-A` and patterns still sample it). `-M` does not sample an unmounted device: when it is mounted again it shows the rate over the whole gap since its last sample, or its since-boot average if it was never sampled. `-D` hides a device for the whole run.
 
@@ -178,26 +178,28 @@ Uses `diskutil` and `mount`, found in `/usr/sbin` and `/sbin` too when `PATH` la
 
 `--check` answers differently:
 
-- **Exit 1 where 1.73 exited 0: a filesystem whose inodes are used up** to `--max_use` (default 90%) or more (Linux; as `df -i` counts them): soon it takes no new file, however much space is free. The new column `IUSE%` shows it. `-x IUSE%` turns this check off, and a run with `-x FSUSE%` leaves it out as well.
-- **Exit 1 where 1.73 exited 0** (Linux): a redundant md array that runs without one of its disks, also while a new one is rebuilt, and a btrfs mounted without one of its devices (`SMART` `DEGRADED`); a full btrfs whose source is no device's name (`/` as `/dev/root`, an LV renamed while it is mounted, in a container the host's `/dev/mapper` name): it has a row now without `-P` too.
-- **Exit 3 where 1.73 exited 0** (Linux): a btrfs on several disks one of which has left the system, whichever the mount's source names. The disk has a row, with `SMART` `UNKNOWN`.
-- **On macOS**: exit 1 for a nearly full volume of 2^32 blocks or more (16 TiB at 4 KiB a block) also where `diskutil` does not answer; no longer 1 while a full read-only disk image (an installer's `.dmg`) is mounted (`FSUSE%` is `N/A`); no longer 3 (`NO SMARTCTL`) under cron, whose `PATH` lacks the folder of Homebrew's smartctl.
-
-- **No longer exit 3**: a CD or DVD drive, empty or not, also the virtual one of a VM or a server's management board (`SMART` is blank, as it has none; it was `UNKNOWN`, every night; Linux).
-- **No longer exit 1**: a healthy disk whose smartctl, or a slow server whose mount (`-P`), takes 2 to 30 s to answer. `--check` waits 30 s by default now, a table 2 as before. So a run on a host with a stuck disk or a hung mount takes up to 30 s; `-t 2` brings the old limit back.
+- **Exit 1 where 1.73 exited 0** (Linux):
+  - a filesystem that has used 90% (`--max_use`) or more of its inodes, as `df -i` counts them: at 100% it takes no new file, however much space is free. The new column `IUSE%` shows it. `-x IUSE%` turns this check off, and a run with `-x FSUSE%` leaves it out as well;
+  - a redundant md array that runs without one of its disks, also while a new one is being rebuilt, and a btrfs that was mounted without one of its devices (`SMART` is `DEGRADED`);
+  - a full btrfs whose mount names no device that is there (`/` as `/dev/root`, an LV renamed since, the host's `/dev/mapper` name in a container): 1.73 had a row for it only with `-P`.
+- **Exit 3 where 1.73 exited 0** (Linux): a btrfs on several disks of which one has left the system. The lost disk has a row, with `SMART` `UNKNOWN`; 1.73 told only the disk that the mount names.
+- **No longer exit 1**: a healthy disk whose smartctl takes 2 to 30 s to answer (busy with a scrub, say), and with `-P` a mount that slow. `--check` waits up to 30 s by default now, a table 2 s as before, so a run on a host with a stuck disk or a hung mount takes that long; `-t 2` brings the old limit back.
+- **No longer exit 3** (Linux): a CD or DVD drive, a VM's virtual one too: it has no SMART, so the cell is blank, not `UNKNOWN`.
+- **No longer exit 1 or 3** (Linux): a btrfs, and with `-P` a network, memory or ZFS filesystem, that another one is mounted over, or over a folder above it: `FSUSE%` is `N/A`, as for one on a disk since 1.73. It had the figures of the one on top, or `ERROR`.
+- **On macOS**: exit 1 for a nearly full volume of 2^32 blocks or more (16 TiB at 4 KiB a block) also where `diskutil` does not answer; no longer 1 while a full read-only disk image (an installer's `.dmg`) is mounted; no longer 3 (`NO SMARTCTL`) under cron with Homebrew's smartctl, whose folder cron's `PATH` lacks.
 
 Also new:
 
-- The column `IUSE%`, last in `-j`'s rows (each is one longer) and in `-J`'s objects. Under `--check` it comes behind the columns that `-o` names, after `SMART`. The plain table shows it only when a filesystem is at `--max_use` or above. A pattern is matched against it, as against any column.
-- On Linux, a covered filesystem of any kind (another one is mounted over it, or over a folder above it) has `FSUSE%` `N/A` and no `SIZE`, as one on a disk has since 1.73. A btrfs, and with `-P` a network, memory or ZFS filesystem, showed, and was judged by, the use of the one on top, or read `ERROR`. statblk reads it from the mount list now, so it asks nothing at such a path (a dead server's share on top made the disk's row `TIMEOUT`), and `-B` takes a mount point that leads to the filesystem, where there is one.
-- Each pattern is a regular expression of its own: `statblk nvme '(?i)SDY2'` works (Python 3.11 and later refused it), and a flag or a group's number counts in its own pattern only. Library: `compile_filter_pattern()` returns an object with a `search()` that says yes or no.
+- `IUSE%` is the last column: each of `-j`'s rows is one longer, `-J`'s objects have one key more, and `--check -o NAME` shows it after `SMART`. The plain table has it only when a filesystem is at `--max_use` or above. A pattern is matched against it as against any column.
+- Nothing is asked at the path of a covered mount, so a dead server's share on top no longer makes the row of the disk under it `TIMEOUT`, and `-B` takes a mount point that leads to the filesystem, where there is one.
+- Each pattern is a regular expression of its own: `statblk nvme '(?i)SDY2'` works (Python 3.11 and later refused it), and a flag or a group's number counts in its own pattern only.
 - An unmounted LVM, LUKS or multipath volume has its `FSTYPE`, `UUID` and `LABEL` also where `/dev/mapper` holds nodes and no links (no udev: some containers).
 - On a terminal too narrow for the table, `NAME` (up to 32 characters) and `SMART` are no longer cut: on 80 columns every NVMe row was `nv..`, and `FAILED!` was `FAI..`. Such a table can be a little wider than the terminal.
-- A label, or another text, with a character that the encoding of stdout lacks is shown with it as `\xe9`. It ended the run in a traceback, exit 1 (Python 3.6 under cron on EL8).
-- A pattern that leaves no row says on a terminal's stderr that patterns are matched against the columns shown; a script sees no change.
-- A Ctrl-C before the first refresh ends the run with `130`, not with a traceback (exit 1 on Python 3.6).
+- A character that the encoding of stdout lacks is shown as `\xe9`. It ended the run in a traceback, exit 1 (an accented label, Python 3.6 under cron on EL8).
+- On a terminal, a pattern that leaves no row is explained on stderr. A script sees no change.
+- A Ctrl-C before the first refresh ends the run with `130`, not with a traceback.
 - The embedded multiCMD is now 1.86. It runs whenever the installed multiCMD is older than 1.86, missing, or fails to import. Nothing statblk shows changes.
-- Library: `lost_disks()` returns a dict, `{device: 'UNKNOWN' or 'DEGRADED'}`, where it was a set of the devices.
+- Library: `lost_disks()` returns a dict, `{device: 'UNKNOWN' or 'DEGRADED'}`, where it was a set of the devices; `compile_filter_pattern()` returns an object whose `search()` says yes or no; `MountEntry.COVERED` is new.
 
 ## Upgrading to 1.73 from 1.72
 

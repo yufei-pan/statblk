@@ -25,8 +25,8 @@ def test_parse_lsblk_pairs_decodes_hex_escapes():
 
 
 def test_a_volume_whose_mapper_name_is_no_link_keeps_what_lsblk_says_of_it():
-    # /dev/mapper with nodes and no links (no udev): NAME, which 1.73 asked for, leads to no /dev/dm-7. Real but for the
-    # names: util-linux 2.41, `lsblk -b -n -p -P -o KNAME,NAME,SIZE,FSTYPE,UUID,LABEL`.
+    # /dev/mapper with nodes and no links (no udev): NAME, which 1.73 asked for, leads to no /dev/dm-7. The form of the line is
+    # that of util-linux 2.23.2, 2.36.1 and 2.41.5 in such a container, asked for KNAME and NAME.
     line = 'KNAME="/dev/dm-7" NAME="/dev/mapper/zz--vg-home" SIZE="1073741824" FSTYPE="ext4" UUID="u-7" LABEL="home"'
     uuid, fstype, label, size = {}, {}, {}, {}
     statblk.populate_lsblk_dicts([line], {"SIZE", "FSTYPE", "UUID", "LABEL"}, uuid, fstype, label, size)

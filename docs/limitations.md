@@ -91,5 +91,7 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Kind: deferred
 - What the operator sees: not measured. Where every path of a multipath disk is gone, the row of what is mounted on it
   probably has a blank `SMART`, and `--check` exits 0. As in 1.72.
-- Why: from memory of multipathd, it loads the disk's map anew with no path in it, so no link in `slaves` leads nowhere.
-- Revisit when: the next version; measure it first.
+- Why: read in multipath-tools 0.4.9 and 0.9.9, not measured: multipathd cannot remove the map while it is mounted, so it loads it
+  anew with no path in it, and then `slaves` is empty and no link there leads nowhere. An empty `slaves` under a `dm/uuid` that
+  begins with `mpath-` would tell it.
+- Revisit when: it has been measured on a host whose multipath disk has lost every path.
