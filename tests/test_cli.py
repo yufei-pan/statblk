@@ -143,7 +143,11 @@ def test_ctrl_c_before_the_first_refresh_exits_130(monkeypatch):
 
     monkeypatch.setattr(statblk.argparse.ArgumentParser, "parse_args", interrupted)
     monkeypatch.setattr(statblk.sys, "argv", ["statblk", "--check"])
-    assert statblk.main() == 130
+    try:
+        code = statblk.main()
+    except KeyboardInterrupt:  # would end the whole pytest run, not this test alone
+        pytest.fail("a traceback")
+    assert code == 130
 
 
 def test_ctrl_c_during_sleep_exits_130(monkeypatch):
@@ -538,6 +542,12 @@ def test_an_empty_table_says_at_a_terminal_what_a_pattern_is_matched_against(arg
     code, seen, piped = _on_a_terminal([["FSUSE%", "MOUNTPOINT"]], argv, out="pipe", err=err)
     assert code == 0 and "FSUSE%" in piped
     assert ("a pattern is matched against the columns shown" in seen + piped) is said
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal")
+def test_a_table_with_a_row_says_nothing_of_patterns():
+    code, seen, piped = _on_a_terminal([["NAME"], ["sda"]], ["sda"], out="pipe")
+    assert code == 0 and "a pattern is matched" not in seen + piped
 
 
 @pytest.mark.parametrize("encoding, label", [("ascii", "Donn\\xe9es \\u65e5"), ("latin-1", "Donn\xe9es \\u65e5"),

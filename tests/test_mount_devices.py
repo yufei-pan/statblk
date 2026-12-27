@@ -25,6 +25,13 @@ LOST = {
 FULL = (1000, 960, 40)  # 96% used
 
 
+@pytest.fixture(autouse=True)
+def _not_the_hosts_dev_root(monkeypatch):
+    """A host may have /dev/root, a link to its root disk: a case with that source is one where it names no device."""
+    real = statblk._real_device
+    monkeypatch.setattr(statblk, "_real_device", lambda source: source if source == "/dev/root" else real(source))
+
+
 def _host(monkeypatch, tmp_path, mountinfo, numbers=(("8:1", "sda1"),), failing="/dev/none"):
     """test_check_real's Linux host with these lines as its mountinfo, and its /sys/dev/block: (number, kernel name)."""
     run = _linux(monkeypatch, tmp_path, failing)
@@ -364,15 +371,20 @@ def test_a_btrfs_whose_source_is_no_device_has_the_row_of_a_disk_it_is_on(monkey
     assert table[1:] == [["sda", ""], ["sda1", "/"], ["sdb", ""], ["sdb1", "/data"]]  # one row, not a second one under its source
 
 
-@pytest.mark.parametrize("filesystems", [
-    [({"sdb1": True}, 0), ({"dm-7": True}, 0)],  # one of them mounted by another namespace (a container host's)
-    [({"sda1": True}, 0)],  # named: not the one
-    [],  # a kernel that lists no devices there, a container without /sys
-], ids=["two without a name", "none without a name", "nothing"])
-def test_a_btrfs_that_nothing_tells_apart_stays_under_its_source(monkeypatch, capsys, tmp_path, filesystems):
+@pytest.mark.parametrize("filesystems, sda1_there", [
+    ([({"sdb1": True}, 0), ({"dm-7": True}, 0)], True),  # one of them mounted by another namespace (a container host's)
+    ([({"sda1": True}, 0)], True),  # named: not the one
+    ([], True),  # a kernel that lists no devices there, a container without /sys
+    ([({"sdb1": True}, 0)], False),  # two sources that no device has, one filesystem
+], ids=["two without a name", "none without a name", "nothing", "two sources that are no device"])
+def test_a_btrfs_that_nothing_tells_apart_stays_under_its_source(monkeypatch, capsys, tmp_path, filesystems, sda1_there):
     mountinfo = (BTRFS % "/dev/sda1").replace("/data", "/").replace("0:41", "0:40") + BTRFS % "/dev/root"
     run = _host(monkeypatch, tmp_path, mountinfo)
     _btrfs(monkeypatch, tmp_path, *filesystems)
+    (tmp_path / "sys" / "class" / "block").mkdir(parents=True)  # not the test host's
+    if sda1_there:
+        (tmp_path / "sys" / "class" / "block" / "sda1").mkdir()
+    redirect_sys_class_block(tmp_path, monkeypatch)
     assert set(statblk.parseMount()) == {"/dev/sda1", "/dev/root"}
     assert _run(monkeypatch, capsys, ["--check", "-t", "2"], run) == (0, [], "", "")
 
