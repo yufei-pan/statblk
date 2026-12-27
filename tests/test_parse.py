@@ -28,7 +28,17 @@ def test_compile_filter_invalid_regex_exits(capsys):
     with pytest.raises(SystemExit) as ei:
         statblk.compile_filter_pattern(["[unterminated"])
     assert ei.value.code == 2
-    assert "Invalid filter pattern" in capsys.readouterr().err
+    assert "Invalid filter pattern: [unterminated: " in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("patterns, text, found", [
+    (["nvme", "(?i)SDY2"], "sdy2", True),  # joined with |, Python 3.11 and later refuse the flag in the middle
+    (["nvme", "(?i)SDY2"], "NVME0", False),  # and before, it counted for both
+    ([r"(s)(d)a", r"(v)d\1"], "vdv", True),  # \1 is its own first group
+    ([], "anything", True),
+], ids=["a flag in the second", "not in the first", "a group", "none"])
+def test_each_pattern_is_a_regular_expression_of_its_own(patterns, text, found):
+    assert bool(statblk.compile_filter_pattern(patterns).search(text)) is found
 
 
 def test_decode_proc_path_space():

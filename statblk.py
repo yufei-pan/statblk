@@ -21,6 +21,7 @@ import sys
 import _thread
 import time
 import traceback
+import types
 from collections import defaultdict, namedtuple
 
 try:
@@ -359,19 +360,24 @@ def debug_exc(context, exc):
 		traceback.print_exc()
 
 def compile_filter_pattern(filter_patterns, status=2):
-	"""Compile CLI filter patterns into one regex. One that is not valid ends the program with status, and says why on stderr.
+	"""Compile CLI filter patterns, each on its own (joined, a flag such as (?i) in the second one is an error from Python 3.11 on):
+	an object whose search(text) says whether any of them is in text; none at all is in every text. One that is not valid ends the
+	program with status, and says why on stderr.
 
-	>>> p = compile_filter_pattern(['sda', 'nvme'])
-	>>> bool(p.search('sda1'))
-	True
-	>>> bool(p.search('hd0'))
-	False
+	>>> p = compile_filter_pattern(['sda', '(?i)NVME'])
+	>>> p.search('sda1'), p.search('nvme0n1')
+	(True, True)
+	>>> p.search('hd0'), p.search('SDA')
+	(False, False)
 	"""
-	try:
-		return re.compile('|'.join(filter_patterns))
-	except re.error as e:
-		print(f"Invalid filter pattern: {e}", file=sys.stderr)
-		sys.exit(status)
+	compiled = []
+	for pattern in filter_patterns or ['']:
+		try:
+			compiled.append(re.compile(pattern))
+		except re.error as e:
+			print(f"Invalid filter pattern: {pattern}: {e}", file=sys.stderr)
+			sys.exit(status)
+	return types.SimpleNamespace(search=lambda text: any(pattern.search(text) for pattern in compiled))
 
 def _decode_proc_path(path):
 	r"""Decode the octal escapes the kernel uses in /proc mount paths
