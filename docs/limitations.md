@@ -86,12 +86,3 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: an operator reports it, or lsblk's answer comes before the starts for another reason.
 - Approved: chief's decision C804, 2026-12-15 (not the user's words; the user may reverse it): option (A), a known
   limitation with the README sentence 1.72 has. Undo: "wait for lsblk before statblk starts smartctl".
-
-### A multipath disk with no path left may read healthy
-- Kind: deferred
-- What the operator sees: not measured. Where every path of a multipath disk is gone, the row of what is mounted on it
-  probably has a blank `SMART`, and `--check` exits 0. As in 1.72.
-- Why: read in multipath-tools 0.4.9 and 0.9.9, not measured: multipathd cannot remove the map while it is mounted, so it loads it
-  anew with no path in it, and then `slaves` is empty and no link there leads nowhere. An empty `slaves` under a `dm/uuid` that
-  begins with `mpath-` would tell it.
-- Revisit when: it has been measured on a host whose multipath disk has lost every path.

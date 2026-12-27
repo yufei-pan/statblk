@@ -140,19 +140,25 @@ def test_a_mount_whose_number_is_not_in_sysfs_belongs_to_its_source(monkeypatch,
     assert _run(monkeypatch, capsys, ["--check", "-t", "2"], run, usage=FULL) == (1, ["sda1"], "T\n", "")
 
 
-@pytest.mark.parametrize("volumes, there, expected", [
-    ({"dm-0": ["sdzz4"]}, ["sdzz4"], (0, [], "", "")),
-    ({"dm-0": ["sdzz4"]}, [], (3, ["dm-0"], "T\n", "")),
-    ({"dm-0": ["sdzz4", "sdzy4"]}, ["sdzy4"], (3, ["dm-0"], "T\n", "")),
-    ({"dm-0": ["dm-1"], "dm-1": ["sdzz4"]}, ["sdzz4"], (0, [], "", "")),
-    ({"dm-0": ["dm-1"], "dm-1": ["sdzz4"]}, [], (3, ["dm-0"], "T\n", "")),
-    ({"dm-0": ["md0p1"], "md0": ["sdzz4"]}, ["md0p1"], (3, ["dm-0"], "T\n", "")),
+@pytest.mark.parametrize("volumes, uuids, there, expected", [
+    ({"dm-0": ["sdzz4"]}, {}, ["sdzz4"], (0, [], "", "")),
+    ({"dm-0": ["sdzz4"]}, {}, [], (3, ["dm-0"], "T\n", "")),
+    ({"dm-0": ["sdzz4", "sdzy4"]}, {}, ["sdzy4"], (3, ["dm-0"], "T\n", "")),
+    ({"dm-0": ["dm-1"], "dm-1": ["sdzz4"]}, {}, ["sdzz4"], (0, [], "", "")),
+    ({"dm-0": ["dm-1"], "dm-1": ["sdzz4"]}, {}, [], (3, ["dm-0"], "T\n", "")),
+    ({"dm-0": ["md0p1"], "md0": ["sdzz4"]}, {}, ["md0p1"], (3, ["dm-0"], "T\n", "")),
+    ({"dm-0": []}, {"dm-0": "mpath-353333330000007d0"}, [], (3, ["dm-0"], "T\n", "")),  # as measured, 1.73 exited 0
+    ({"dm-0": ["sdzz4"]}, {"dm-0": "mpath-353333330000007d0"}, ["sdzz4"], (0, [], "", "")),
+    ({"dm-0": ["dm-1"], "dm-1": []}, {"dm-0": "part1-mpath-1Linux_scsi_debug_2000", "dm-1": "mpath-1Linux_scsi_debug_2000"}, [],
+     (3, ["dm-0"], "T\n", "")),
+    ({"dm-0": []}, {"dm-0": "CRYPT-PLAIN-zero"}, [], (0, [], "", "")),  # no disk under it, and none lost: dm's zero or error target
 ], ids=["its disk is there", "its disk is gone", "one of two is gone", "LVM on LUKS", "LVM on LUKS, the disk is gone",
-        "LVM on a partition of an array, the disk is gone"])
-def test_a_volume_on_a_disk_that_has_left_the_system_is_unknown(monkeypatch, capsys, tmp_path, volumes, there, expected):
+        "LVM on a partition of an array, the disk is gone", "multipath with no path left", "multipath with a path",
+        "a partition of a multipath disk with no path left", "a volume on no disk"])
+def test_a_volume_on_a_disk_that_has_left_the_system_is_unknown(monkeypatch, capsys, tmp_path, volumes, uuids, there, expected):
     # LVM, LUKS or RAID on a dead disk: the kernel keeps the device, its mount (EL7's line, as LOST's) and its link in
     # `slaves`, which then leads nowhere. Up to 1.72 its row had a blank SMART, which counts as healthy. -M: the mounted
-    # volume itself says so, not only the one under it.
+    # volume itself says so, not only the one under it. A multipath disk with no path left has an empty `slaves`.
     line = "90 40 253:0 / /scratch rw,relatime shared:73 - ext4 /dev/mapper/vg-scratch ro,seclabel,stripe=32,data=ordered\n"
     run = _host(monkeypatch, tmp_path, ROOT + line, numbers=(("8:1", "sda1"), ("253:0", "dm-0")))
     monkeypatch.setattr(statblk, "get_blocks", lambda: ["/dev/sda", "/dev/sda1", "/dev/sdb", "/dev/sdb1"]
@@ -169,6 +175,9 @@ def test_a_volume_on_a_disk_that_has_left_the_system_is_unknown(monkeypatch, cap
         slaves.mkdir(parents=True)
         for name in members:
             (slaves / name).symlink_to(str(devices / name))
+    for volume, uuid in uuids.items():
+        (devices / volume / "dm").mkdir()
+        (devices / volume / "dm" / "uuid").write_text(uuid + "\n")
     redirect_sys_class_block(tmp_path, monkeypatch)
     assert _run(monkeypatch, capsys, ["--check", "-M", "-t", "2"], run) == expected
 

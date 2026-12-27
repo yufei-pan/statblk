@@ -905,6 +905,8 @@ def lost_disks(mount_table, block_devices):
 	  directly in /dev (/dev/mapper's devices stay while they are mounted), nor btrfs's /dev/root (see place_btrfs).
 	- A device-mapper or md device (LVM, LUKS, RAID) on such a disk: it stays, and so does its link to the disk in
 	  /sys/class/block/<device>/slaves, which then leads nowhere.
+	- A multipath disk with no path left: multipathd cannot remove it while it is in use, and loads it anew with none, so
+	  its `slaves` is empty; its dm/uuid begins with mpath- (measured on kernels 3.10 and 6.1).
 	DEGRADED: it runs without one of its disks, and the kernel says so. A redundant md array, whichever way the disk went (it failed,
 	it was not there at the start, mdadm's udev rule took it out as it left), until a new one is rebuilt; and a btrfs of
 	mount_table that is mounted without one of its devices.
@@ -926,6 +928,8 @@ def lost_disks(mount_table, block_devices):
 			states = [state('/dev/' + name) if os.path.exists(os.path.join(slaves, name)) else 'UNKNOWN' for name in os.listdir(slaves)]
 		except OSError:
 			return ''  # macOS
+		if not states and (read_text(os.path.join(sysfs, 'dm', 'uuid')) or '').startswith('mpath-'):
+			return 'UNKNOWN'  # a multipath disk with no path left
 		return min(filter(None, states), default='')  # DEGRADED sorts first
 	lost.update((device, state(device)) for device in block_devices if state(device))
 	for devices, missing in btrfs_filesystems():
