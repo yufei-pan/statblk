@@ -1153,8 +1153,9 @@ def test_linux_a_filesystem_out_of_inodes_is_a_problem(monkeypatch, capsys, tmp_
     assert _run(monkeypatch, capsys, ["--check", "-t", "0", "-o", "NAME"], run, usage=use) == expected
     _code, [table], _out, _err = _run_tables(monkeypatch, capsys, ["-t", "2", "-o", "NAME,MOUNTPOINT,IUSE%"], run, usage=use)
     assert ["sdb1", "/mnt/b", cell] in table and ["sda1", "/", "10%"] in table
-    # each of the two ways to leave it out: -x IUSE% alone, and -x FSUSE%, which up to 1.73 left a check of SMART alone
-    for leave_out in ("IUSE%", "FSUSE%"):
+    # each of the two ways to leave it out: -x IUSE% alone, and -x FSUSE%, which up to 1.73 left a check of SMART alone; also
+    # without the %, which cron cuts a line at
+    for leave_out in ("IUSE%", "FSUSE%", "iuse", "FSUSE"):
         assert _run(monkeypatch, capsys, ["--check", "-t", "2", "-x", leave_out], run, usage=use) == (0, [], "", "")
     # and a check of the inodes alone
     alone = ["--check", "-t", "2", "-o", "NAME,IUSE%", "-x", "FSUSE%,SMART"]

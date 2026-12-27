@@ -1300,6 +1300,16 @@ def parse_smart_health(lines):
 ALL_OUTPUT_FIELDS = ["NAME", "FSTYPE", "SIZE", "FSUSE%", "MOUNTPOINT", "SMART", "LABEL", "UUID", "MODEL", "SERIAL", "DISCARD", "READ", "WRITE",
 	"IUSE%"]  # (a new one goes last: a script may take -j's by their place)
 
+def field_name(name):
+	"""A name typed to -o or -x as ALL_OUTPUT_FIELDS has it: in any case, with spaces around it, and also without its %, which
+	cron cuts a line at.
+
+	>>> [field_name(name) for name in (' iuse ', 'FSUSE%', 'fsuse', 'name', 'nope')]
+	['IUSE%', 'FSUSE%', 'FSUSE%', 'NAME', 'NOPE']
+	"""
+	name = name.strip().upper()
+	return name + '%' if name + '%' in ALL_OUTPUT_FIELDS else name
+
 def resolve_output_fields(output, exclude):
 	"""Selected columns in order: -o (every column for "all") minus -x.
 	Unknown names are reported on stderr and dropped.
@@ -1310,17 +1320,19 @@ def resolve_output_fields(output, exclude):
 	False
 	>>> resolve_output_fields('name, size', '')
 	['NAME', 'SIZE']
+	>>> resolve_output_fields('name,iuse,fsuse', 'fsuse')
+	['NAME', 'IUSE%']
 	"""
 	if output == "all":
 		output_fields = list(ALL_OUTPUT_FIELDS)
 	else:
-		output_fields = [x.strip().upper() for x in output.split(',')]
+		output_fields = [field_name(x) for x in output.split(',')]
 		for field in output_fields:
 			if field not in ALL_OUTPUT_FIELDS:
 				print(f"Ignoring invalid output field: {field}.", file=sys.stderr)
 		output_fields = [f for f in output_fields if f in ALL_OUTPUT_FIELDS]
 	if exclude:
-		exclude_fields = [x.strip().upper() for x in exclude.split(',')]
+		exclude_fields = [field_name(x) for x in exclude.split(',')]
 		for field in exclude_fields:
 			if field in output_fields:
 				output_fields.remove(field)
@@ -2037,8 +2049,8 @@ def _main():
 	parser.add_argument('-A','-ao','--active_only', help="Show only active devices (read/write activity since boot on the first query, during the last interval on later watch refreshes; a device that /sys/class/block stops listing for one refresh starts over with its since-boot average when it returns); rows with no throughput to read (macOS, -P, or bytes moved in 0 ms) and mounts that fail (FSUSE%% ERROR or TIMEOUT) stay", action="store_true")
 	parser.add_argument('-R','--full', help="Show full device information, do not collapse drive info when length > console length", action="store_true")
 	parser.add_argument('-P','--pseudo', help="Include file systems that are on no block device as well (tmpfs / nfs / cifs / zfs etc.)", action="store_true")
-	parser.add_argument('-o','--output', help="Specify which output columns to print.Use comma to separate columns. default: all available", default="all", type=str)
-	parser.add_argument('-x','--exclude', help="Specify which output columns to exclude.Use comma to separate columns. default: none", default="", type=str)
+	parser.add_argument('-o','--output', help="Specify which output columns to print.Use comma to separate columns; FSUSE%% and IUSE%% may go without the %%. default: all available", default="all", type=str)
+	parser.add_argument('-x','--exclude', help="Specify which output columns to exclude.Use comma to separate columns, named as for -o. default: none", default="", type=str)
 	parser.add_argument('-t','--timeout', help=f"Set command timeout in seconds (default: {TIMEOUT_DEFAULT}, with --check {CHECK_TIMEOUT_DEFAULT}; 0: no limit, but a disk reads TIMEOUT while another process's smartctl on it has run over 60 s)", default=None, type=float)
 	parser.add_argument('-w','--watch', metavar='SECONDS', type=float, default=None,
 						help="Repeat output every SECONDS (watch mode). Equivalent to a trailing integer positional.")
@@ -2085,7 +2097,7 @@ def _main():
 			parser.error("--check runs once and can't be combined with --watch or a trailing interval")
 		# Show why each row failed; -x SMART / -x FSUSE% turns that check off, and IUSE% goes with FSUSE% (a filesystem's use is not
 		# to be judged) unless -o names it.
-		shown, excluded = [{x.strip().upper() for x in names.split(',')} for names in (args.output, args.exclude)]
+		shown, excluded = [{field_name(x) for x in names.split(',')} for names in (args.output, args.exclude)]
 		if 'FSUSE%' in excluded and 'IUSE%' not in shown:
 			args.exclude += ',IUSE%'
 			excluded.add('IUSE%')

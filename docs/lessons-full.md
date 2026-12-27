@@ -119,3 +119,9 @@ entries go last, in the same commit as the change:
 - Why we had to change: a `smartctl` that has not answered at the limit reads `TIMEOUT`, which the check counts as a failing disk. smartctl's commands are not queued beside a disk's other I/O but wait for it, so on a disk busy with a scrub, at the hour when the nightly check runs, a healthy one could need more than 2 s.
 - Original design was wrong because: one default served two uses. 2 s was chosen for a person in front of a table, where a late cell costs a glance; in the check the same limit decides that a disk is broken.
 - Lesson: where running out of time is itself a verdict, take the limit from what the thing may need while it is healthy (30 s: the kernel's own limit for a disk's command), and keep the short one for the use where somebody waits.
+
+## 2026-12-27 statblk 1.74: a column's name is taken without its % too
+- Changed: `-o` and `-x` take `FSUSE%` and `IUSE%` also as `FSUSE` and `IUSE`, and README writes `-x IUSE` and `-x FSUSE`.
+- Why we had to change: cron cuts a command line at a bare `%` (crontab(5)), so `statblk --check -x FSUSE% || mail ...` runs as `statblk --check -x FSUSE`, an unknown name that `-x` drops without a word: the check stays on, and the mail part is not run.
+- Original design was wrong because: a name that an option's value is written with held a character that the place such a line is kept, a crontab, reads for itself.
+- Lesson: an option's value needs no character that the place a script writes it reads for itself; where the name shown on screen has one, take it without too.
