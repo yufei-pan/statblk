@@ -1194,9 +1194,9 @@ def _boot_seconds():
 	return time.clock_gettime(getattr(time, 'CLOCK_BOOTTIME', 7))
 
 def find_stuck_smartctl(older_than, proc='/proc'):
-	"""Set of disks (real paths) that already have a smartctl running for more
-	than `older_than` seconds, from an earlier refresh, run, cron or other tool,
-	under sudo or not.
+	"""Set of disks (real paths) that already have a smartctl of root's or of this
+	user's own running for more than `older_than` seconds, from an earlier refresh,
+	run, cron or other tool, under sudo (which makes it root's) or not.
 
 	On a dying disk smartctl sits in uninterruptible I/O and can't be killed, so
 	starting another one only adds to the pile. Linux only: no /proc, empty set.
@@ -1235,6 +1235,9 @@ def find_stuck_smartctl(older_than, proc='/proc'):
 			if boot - starttime / clk_tck > older_than:
 				argv = read_text(os.path.join(proc, pid, 'cmdline')).split('\0')
 				if comm != 'smartctl' and os.path.basename(argv[0]).split('.')[0] != 'smartctl':
+					continue
+				real_uid = re.search(r'^Uid:\s+(\d+)', read_text(os.path.join(proc, pid, 'status')) or '', re.M).group(1)
+				if int(real_uid) not in (0, os.getuid()):
 					continue
 				stuck.update(os.path.realpath(a) for a in argv[1:] if a.startswith('/dev/'))
 		except (AttributeError, IndexError, OSError, ValueError):

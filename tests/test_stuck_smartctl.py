@@ -118,6 +118,17 @@ def test_age_comes_from_boot_clock_not_proc_uptime(tmp_path):
     assert statblk.find_stuck_smartctl(2, proc=str(tmp_path)) == {"/dev/sda"}
 
 
+@pytest.mark.parametrize("uids, found", [((0, 0), True), ((1234, 1234), True), ((4321, 4321), False), ((4321, 0), False),
+                                         (None, False)],
+                         ids=["root", "this user", "another", "another real user", "no status"])
+def test_a_smartctl_counts_where_root_or_this_user_runs_it(tmp_path, monkeypatch, uids, found):
+    monkeypatch.setattr(statblk.os, "getuid", lambda: 1234)
+    d = make_proc_process(tmp_path, 41, ["/usr/sbin/smartctl", "-H", "/dev/sda"], age=30, uids=uids or (0, 0))
+    if uids is None:
+        (d / "status").unlink()  # gone since its stat was read
+    assert statblk.find_stuck_smartctl(2, proc=str(tmp_path)) == ({"/dev/sda"} if found else set())
+
+
 def _list_in_order(monkeypatch, proc, descending):
     """os.listdir(proc) answers its names in ascending or descending order: the fake /proc here is a directory, whose order
     is the file system's own, so a test that wants a scan to meet one entry before another sets it."""
