@@ -317,10 +317,10 @@ VERSION = version
 __version__ = version
 COMMIT_DATE = '2026-12-25'
 
-# The sbin directories a non-root PATH often omits: smartmontools installs smartctl there (e.g. Debian), yet `--sudo`
+# The directories a non-root PATH often omits: smartmontools installs smartctl in an sbin (e.g. Debian), yet `--sudo`
 # exists exactly for non-root users who want SMART; and macOS keeps diskutil in /usr/sbin and mount in /sbin, where
-# cron's PATH (/usr/bin:/bin) does not look.
-SBIN_DIRS = ["/usr/sbin", "/sbin", "/usr/local/sbin", "/opt/homebrew/sbin"]
+# cron's PATH (/usr/bin:/bin) does not look. Nor in Homebrew's bin, where its smartctl is.
+SBIN_DIRS = ["/usr/sbin", "/sbin", "/usr/local/sbin", "/opt/homebrew/sbin", "/usr/local/bin", "/opt/homebrew/bin"]
 
 def find_command(name, fallback_dirs=SBIN_DIRS):
 	return shutil.which(name) or shutil.which(name, path=os.pathsep.join(fallback_dirs))
@@ -544,6 +544,9 @@ def get_macos_diskutil_info(timeout=0, unanswered=None):
 		# (total, free) bytes of the volume (of its container on APFS, as statvfs counts), None where diskutil gives none
 		space = tuple(parse_bytes_from_diskutil_size(current.get(f"Container {part} Space") or current.get(f"Volume {part} Space"))
 			for part in ("Total", "Free"))
+		# Nobody can write to it (a compressed .dmg, a locked card). An APFS snapshot (the system volume's, disk3s1s1) says so of
+		# itself, on a container that is written to.
+		read_only = (current.get("Media Read-Only") or current.get("Read-Only Media")) == "Yes" and not re.search(r"s\d+s\d+$", devnode)
 		model = current.get("Device / Media Name") or current.get("Media Name") or ""
 		serial = current.get("Serial Number") or ""
 		# Type (Bundle) is the word mount prints (apfs, msdos, exfat, hfs), so a mounted and an unmounted volume read
@@ -566,6 +569,7 @@ def get_macos_diskutil_info(timeout=0, unanswered=None):
 		info_map[devnode] = {
 			"SIZE_BYTES": size_bytes,
 			"SPACE": None if None in space else space,
+			"READ_ONLY": read_only,
 			"FSTYPE": fstype,
 			"UUID": uuid,
 			"LABEL": label,
@@ -590,19 +594,20 @@ class CoveredMount(OSError):
 	"""The mount's path does not lead to it: another filesystem is mounted over it or over a folder above it (covered_mounts),
 	or it was unmounted since the mounts were read (_statvfs)."""
 
-def _statvfs(mountpoint, dev):
+def _statvfs(mountpoint, dev, whole=False):
 	"""os.statvfs of the filesystem of device number dev (None: whichever is there). It goes by the path, where another
-	filesystem answers, or nothing is, once it was unmounted or mounted over since the mounts were read: CoveredMount then."""
+	filesystem answers, or nothing is, once it was unmounted or mounted over since the mounts were read: CoveredMount then.
+	whole: macos_whole_counts."""
 	try:
 		st = os.statvfs(mountpoint)
 		if dev is None or os.stat(mountpoint).st_dev == dev:
-			return st
+			return macos_whole_counts(mountpoint, st) if whole else st
 	except FileNotFoundError:
 		if dev is None:
 			raise
 	raise CoveredMount(f"another filesystem, or nothing, is at {mountpoint}")
 
-def _statvfs_with_timeout(mountpoint, timeout, dev=None):
+def _statvfs_with_timeout(mountpoint, timeout, dev=None, whole=False):
 	"""_statvfs that gives up after `timeout` seconds (dead NFS/CIFS server).
 
 	Returns None on timeout. The blocked thread can't be cancelled, so it is
@@ -625,7 +630,7 @@ def _statvfs_with_timeout(mountpoint, timeout, dev=None):
 	done.acquire()
 	def run():
 		try:
-			result['st'] = _statvfs(mountpoint, dev)
+			result['st'] = _statvfs(mountpoint, dev, whole)
 		except Exception as e:
 			result['error'] = e
 		finally:
@@ -638,7 +643,7 @@ def _statvfs_with_timeout(mountpoint, timeout, dev=None):
 		raise result['error']
 	return result['st']
 
-def get_statvfs_use_size(mountpoint, timeout=None, dev=None):
+def get_statvfs_use_size(mountpoint, timeout=None, dev=None, whole=False):
 	"""Return (total_bytes, used_bytes, avail_bytes) like GNU df, or None if
 	statvfs did not answer within `timeout` seconds (None = wait forever).
 	An error statvfs answers with (EIO, a dead FUSE mount, a directory this user cannot search) is raised: it is
@@ -647,11 +652,13 @@ def get_statvfs_use_size(mountpoint, timeout=None, dev=None):
 	used = (f_blocks - f_bfree) * frsize  — actual allocated blocks, not counting
 	root-reserved space as used. avail = f_bavail * frsize (space non-root can use).
 	FSUSE% should be used / (used + avail), matching df Use%.
+	whole: on macOS, count volumes of 2^32 blocks or more in full (macos_whole_counts), where diskutil's figures, which
+	macos_use_size takes, are not there.
 	"""
 	if timeout is None:
-		st = _statvfs(mountpoint, dev)
+		st = _statvfs(mountpoint, dev, whole)
 	else:
-		st = _statvfs_with_timeout(mountpoint, timeout, dev)
+		st = _statvfs_with_timeout(mountpoint, timeout, dev, whole)
 		if st is None:
 			return None
 	block_size = st.f_frsize if st.f_frsize > 0 else st.f_bsize
@@ -679,6 +686,28 @@ def macos_use_size(usage, space):
 		total, free = space
 		return total, total - free, free
 	return usage
+
+def macos_whole_counts(mountpoint, st):
+	"""st, os.statvfs's answer on macOS, with its counts of blocks whole. macOS's statvfs(3) asks statfs(2), which counts in 64
+	bits, and keeps 32 of them (Apple's Libc, emulated/statvfs.c). statfs is asked itself here, as os.statvfs does from Python 3.13
+	on (gh-87804), and believed where it agrees in what statvfs keeps. Else st as it is (a Python without ctypes)."""
+	try:
+		import ctypes
+		import struct
+		libc = ctypes.CDLL(None)
+		# on x86-64 the plain name is an older call's, with another struct
+		statfs = getattr(libc, 'statfs$INODE64', None) or libc.statfs
+		answer = ctypes.create_string_buffer(4096)  # struct statfs of sys/mount.h: 2168 bytes
+		if statfs(os.fsencode(mountpoint), answer) == 0:
+			# uint32_t f_bsize, int32_t f_iosize, uint64_t f_blocks, f_bfree, f_bavail, ...
+			block_size, _io_size, blocks, free, avail = struct.unpack_from('=IiQQQ', answer)
+			if block_size == st.f_frsize and blocks % 2 ** 32 == st.f_blocks % 2 ** 32:
+				fields = list(st)
+				fields[2:5] = blocks, free, avail
+				return os.statvfs_result(fields)
+	except Exception as e:
+		debug_exc('statfs', e)
+	return st
 
 def read_discard_support(sysfs_block_path):
 	if not sysfs_block_path or not os.path.isdir(sysfs_block_path):
@@ -1282,7 +1311,8 @@ def keep_fstype(device_name, fstype, formated_only, show_squashfs):
 	return show_squashfs or not is_squashfs_loop(device_name, fstype)
 
 # Always 100% used, so there is no space to run out of: images, written once by the tool that makes them (macOS calls ISO 9660
-# cd9660), and macOS's /dev. And udf where it is read-only (Windows' and DVDs' images; a stick or a disk can be written to).
+# cd9660), and macOS's /dev. And udf where it is read-only (Windows' and DVDs' images; a stick or a disk can be written to), and on
+# macOS what diskutil calls read-only media.
 ALWAYS_FULL_FSTYPES = {'iso9660', 'cd9660', 'squashfs', 'erofs', 'cramfs', 'devfs'}
 
 def df_use_percent(used_bytes, avail_bytes):
@@ -1661,11 +1691,13 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 					continue
 				device_properties['MOUNTPOINT'] = mount_entry.MOUNTPOINT
 				statvfs_wait = None if deadline is None else max(_remaining(deadline), STATVFS_MIN_WAIT)
+				space = macos_info.get(device_name, {}).get('SPACE')
 				try:
 					if mount_entry.COVERED:
 						raise CoveredMount(f"another filesystem is mounted over {mount_entry.MOUNTPOINT}")
 					usage = get_statvfs_use_size(device_properties['MOUNTPOINT'], timeout=statvfs_wait,
-						dev=mount_entry.DEV if listed else None)  # (GPFS's number is not a listed device's)
+						dev=mount_entry.DEV if listed else None,  # (GPFS's number is not a listed device's)
+						whole=IS_DARWIN and space is None)
 					not_read = 'TIMEOUT'  # statvfs gave no answer in time
 				except CoveredMount as e:
 					debug_exc('statvfs', e)
@@ -1682,10 +1714,11 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 					device_properties['FSUSE%'] = not_read
 					output_list.append([device_properties[output_field] for output_field in output_fields])
 					continue
-				size_bytes, used_bytes, avail_bytes = macos_use_size(usage, macos_info.get(device_name, {}).get('SPACE'))
+				size_bytes, used_bytes, avail_bytes = macos_use_size(usage, space)
 				if idle or (size_bytes == 0 and not show_zero_size_devices):
 					continue
-				full_by_design = mount_entry.FSTYPE in ALWAYS_FULL_FSTYPES or (mount_entry.FSTYPE == 'udf' and mount_entry.READ_ONLY)
+				full_by_design = (mount_entry.FSTYPE in ALWAYS_FULL_FSTYPES or (mount_entry.FSTYPE == 'udf' and mount_entry.READ_ONLY)
+					or macos_info.get(device_name, {}).get('READ_ONLY'))
 				device_properties['FSUSE%'] = 'N/A' if full_by_design else df_use_percent(used_bytes, avail_bytes)
 				device_properties['SIZE'] = format_size(size_bytes, print_bytes, use_1024)
 				output_list.append([device_properties[output_field] for output_field in output_fields])

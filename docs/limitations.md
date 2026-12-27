@@ -92,12 +92,3 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   probably has a blank `SMART`, and `--check` exits 0. As in 1.72.
 - Why: from memory of multipathd, it loads the disk's map anew with no path in it, so no link in `slaves` leads nowhere.
 - Revisit when: the next version; measure it first.
-
-### On macOS, a volume over 16 TiB can read less full than it is while `diskutil` does not answer
-- Kind: deferred
-- What the operator sees: a volume of 2^32 blocks or more (16 TiB at 4 KiB a block), and a `diskutil` that is stopped by
-  `--timeout`, not found or fails: `SIZE` and `FSUSE%` are `statvfs`'s, which are short there, so a nearly full volume can
-  pass `--check`, and nothing is named on stderr. 1.72 read every such volume that way.
-- Why: exit 3 for every `diskutil` that did not answer would fail healthy Macs, nearly all of which have smaller volumes.
-- Revisit when: the next version: `df` may give the whole figures (its own count is 64 bits wide, from memory; measure it
-  first).

@@ -142,8 +142,10 @@ def test_find_command_falls_back_to_sbin_dirs(tmp_path, monkeypatch):
 
 def test_find_command_default_fallback_is_the_sbin_dirs():
     # DISKUTIL_PATH and MOUNT_PATH rely on the default under macOS cron's PATH; the default is bound when the function
-    # is defined, so it can't be monkeypatched.
-    assert {"/usr/sbin", "/sbin"} <= set(statblk.SBIN_DIRS)
+    # is defined, so it can't be monkeypatched. Homebrew puts smartctl in its bin (--sbindir=#{bin} in its formula), which
+    # cron's PATH lacks too: NO SMARTCTL, exit 3 every night, up to 1.73.
+    assert {"/usr/sbin", "/sbin", "/usr/local/bin", "/opt/homebrew/bin"} <= set(statblk.SBIN_DIRS)
+    assert statblk.SBIN_DIRS[:2] == ["/usr/sbin", "/sbin"]  # the system's own come first
     assert statblk.find_command.__defaults__ == (statblk.SBIN_DIRS,)
 
 

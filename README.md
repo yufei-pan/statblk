@@ -46,7 +46,7 @@ By default every column that has data is shown (a column that is empty for every
 | `NAME` | Block device name (device-mapper devices show their `/dev/mapper` name, e.g. `pve-root`) |
 | `FSTYPE` | Filesystem type |
 | `SIZE` | Device or filesystem size |
-| `FSUSE%` | Filesystem space used (mounted entries); `TIMEOUT` for a mount that didn't answer (e.g. dead NFS server), `ERROR` for one whose `statvfs` failed (e.g. `EIO`, a directory you cannot search): both have no `SIZE`; `N/A` where there is nothing to judge: an image that was made full (ISO 9660, read-only UDF, squashfs, erofs, cramfs), macOS's `/dev`, or, on Linux, a filesystem that another mount covers or hides (no `SIZE`) |
+| `FSUSE%` | Filesystem space used (mounted entries); `TIMEOUT` for a mount that didn't answer (e.g. dead NFS server), `ERROR` for one whose `statvfs` failed (e.g. `EIO`, a directory you cannot search): both have no `SIZE`; `N/A` where there is nothing to judge: an image that was made full (ISO 9660, read-only UDF, squashfs, erofs, cramfs; on macOS any medium nobody can write to, such as a compressed `.dmg`), macOS's `/dev`, or, on Linux, a filesystem that another mount covers or hides (no `SIZE`) |
 | `MOUNTPOINT` | Mount path |
 | `SMART` | SMART health: `OK`, `STANDBY` (spun-down drive, not woken), a failure such as `FAILED!`, `TIMEOUT` (smartctl stuck, or an earlier one on the disk still is), or why it couldn't be read (`NO SMARTCTL`, `DENIED`, `UNKNOWN`). Blank for devices without SMART (loop, dm, md, zram, nbd). On Linux also what became of a disk that is gone: `UNKNOWN` for one that left the system while it was in use, and for an LVM, LUKS or RAID device on it; `DEGRADED` for a RAID array or a btrfs that runs without one of its disks, and for a volume on such an array |
 | `LABEL` | Volume label |
@@ -109,7 +109,7 @@ From the second watch refresh on, READ / WRITE are **live rates**: bytes transfe
 | `-w`, `--watch SECONDS` | Repeat output every SECONDS (watch mode; fractions allowed, e.g. `0.5`) |
 | `--check` | Health check: print only the rows that need attention (exit 1 problem, 3 unknown), or print nothing (`-j`: the header row, `-J`: `[]`) and exit 0 when healthy; a run left nothing to judge exits 3 with why on stderr (see [Health check](#health-check)) |
 | `--max_use PCT` | FSUSE% at or above which `--check` reports a filesystem (default: 90) |
-| `--sudo` | Run `smartctl` via `sudo` (needed for SMART on many systems): every disk's in one call, so a refresh signs in once (one `sudo -v`); `lsblk`, `diskutil` and `mount` run as you (an `lsblk` built without libudev then leaves an unmounted filesystem's `FSTYPE` blank, `UUID` and `LABEL` too where /dev/disk has no links: run statblk as root there). With no terminal (cron, `ssh` without `-t`) sudo cannot ask for a password, so run as root or as a user whose sudo rules are all NOPASSWD: a password rule makes `sudo -v` fail, which prints sudo's refusal and may count as a failed login, and SMART reads `UNKNOWN` or `TIMEOUT` where `smartctl` itself needs the password ([docs/limitations.md](docs/limitations.md)). `smartctl` is also looked up in `/usr/sbin`, `/sbin`, `/usr/local/sbin` when it isn't on `PATH` |
+| `--sudo` | Run `smartctl` via `sudo` (needed for SMART on many systems): every disk's in one call, so a refresh signs in once (one `sudo -v`); `lsblk`, `diskutil` and `mount` run as you (an `lsblk` built without libudev then leaves an unmounted filesystem's `FSTYPE` blank, `UUID` and `LABEL` too where /dev/disk has no links: run statblk as root there). With no terminal (cron, `ssh` without `-t`) sudo cannot ask for a password, so run as root or as a user whose sudo rules are all NOPASSWD: a password rule makes `sudo -v` fail, which prints sudo's refusal and may count as a failed login, and SMART reads `UNKNOWN` or `TIMEOUT` where `smartctl` itself needs the password ([docs/limitations.md](docs/limitations.md)). `smartctl` is also looked up in `/usr/sbin`, `/sbin`, `/usr/local/sbin` and Homebrew's folders when it isn't on `PATH` |
 | `--debug` | Print suppressed exceptions to stderr |
 | `-V`, `--version` | Show version and exit |
 
@@ -171,7 +171,7 @@ Uses sysfs, `/proc/self/mountinfo`, `lsblk`, and optionally `smartctl`.
 
 ### macOS
 
-Uses `diskutil` and `mount`, found in `/usr/sbin` and `/sbin` too when `PATH` lacks them (cron's does). READ and WRITE are blank (`null` in `-J`): macOS has no per-device throughput to read, so `-A` filters nothing. APFS snapshot nodes such as the sealed system volume (`disk3s1s1` on `/`) are listed. Every device is listed, mounted or not, except one whose size reads 0 (shown with `--show_zero_size_devices`). `DISCARD` is `diskutil`'s `Solid State`. A volume of 2^32 blocks or more (16 TiB at 4 KiB a block) has its `SIZE` and `FSUSE%` from `diskutil`; where that does not answer they are `statvfs`'s, which are short there, and a nearly full one can pass `--check`.
+Uses `diskutil` and `mount`, found in `/usr/sbin` and `/sbin` too when `PATH` lacks them (cron's does). READ and WRITE are blank (`null` in `-J`): macOS has no per-device throughput to read, so `-A` filters nothing. APFS snapshot nodes such as the sealed system volume (`disk3s1s1` on `/`) are listed. Every device is listed, mounted or not, except one whose size reads 0 (shown with `--show_zero_size_devices`). `DISCARD` is `diskutil`'s `Solid State`. A volume of 2^32 blocks or more (16 TiB at 4 KiB a block), of which `statvfs` counts only a part before Python 3.13, has its `SIZE` and `FSUSE%` from `diskutil`, and from `statfs` where that does not answer.
 
 ## Upgrading to 1.74 from 1.73
 
@@ -179,6 +179,7 @@ Uses `diskutil` and `mount`, found in `/usr/sbin` and `/sbin` too when `PATH` la
 
 - **Exit 1 where 1.73 exited 0** (Linux): a redundant md array that runs without one of its disks, also while a new one is rebuilt, and a btrfs mounted without one of its devices (`SMART` `DEGRADED`); a full btrfs whose source is no device's name (`/` as `/dev/root`, an LV renamed while it is mounted, in a container the host's `/dev/mapper` name): it has a row now without `-P` too.
 - **Exit 3 where 1.73 exited 0** (Linux): a btrfs on several disks one of which has left the system, whichever the mount's source names. The disk has a row, with `SMART` `UNKNOWN`.
+- **On macOS**: exit 1 for a nearly full volume of 2^32 blocks or more (16 TiB at 4 KiB a block) also where `diskutil` does not answer; no longer 1 while a full read-only disk image (an installer's `.dmg`) is mounted (`FSUSE%` is `N/A`); no longer 3 (`NO SMARTCTL`) under cron, whose `PATH` lacks the folder of Homebrew's smartctl.
 
 Also new:
 
