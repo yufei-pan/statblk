@@ -16,8 +16,8 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
     descriptors; a library caller's call at `-t 0` within 60 s of one that left a stuck one (it starts another, and waits
     for that one with no limit).
   - The other way round: at `-t 0`, another process's healthy smartctl older than 60 s makes its disk read `TIMEOUT`, so
-    `--check` exits 1, where 1.70 and 1.71 read the disk's own answer (at the default `-t` one older than that does so since
-    1.58: 2 s, and 30 s under `--check` from 1.74 on).
+    `--check` exits 1, where 1.70 and 1.71 read the disk's own answer (with a limit, one older than `-t` has done so since
+    1.58: 2 s by default, 30 s under `--check` from 1.74 on).
 - The way out on Linux, for `hidepid` and containers: run statblk as root on the host, or (`hidepid`) as a user in the
   group that its `gid=` names.
 - Why: nothing makes `/proc` show what the kernel hides. A record of the smartctls that a refresh could not end (1.71) kept

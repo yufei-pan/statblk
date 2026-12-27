@@ -1126,7 +1126,7 @@ def _asks(monkeypatch, statvfs):
                         else real(path, *a, **k))  # the root is the test's sda1
 
 
-NO_LIMIT = 2 ** 64 - 1  # what Ceph gives for the free ones, in Python's terms
+NO_LIMIT = -1  # what os.statvfs makes of the 2^64-1 free ones that Ceph gives: it reads the count as a signed number
 
 
 @pytest.mark.parametrize("fstype, files, ffree, cell, code", [
@@ -1135,10 +1135,12 @@ NO_LIMIT = 2 ** 64 - 1  # what Ceph gives for the free ones, in Python's terms
     ("xfs", 1000, 110, "89%", 0),
     ("btrfs", 0, 0, "", 0),  # none to run out of; FAT and exFAT the same
     ("ceph", 5000, NO_LIMIT, "", 0),
+    ("9p", 999, 1000000, "", 0),  # WSL's /mnt/c
+    ("gpfs", 615168, 1280, "", 0),  # while its mmdf counted 611,006 free ones
     ("ntfs", 1000, 3, "", 0),  # its table grows with the files
     ("zonefs", 1000, 0, "", 0),  # a file for each zone, always
     ("iso9660", 1000, 0, "N/A", 0),  # made full, as its FSUSE%
-], ids=["used up", "at the limit", "below", "none", "no limit", "ntfs", "zonefs", "an image"])
+], ids=["used up", "at the limit", "below", "none", "no limit", "more free than there are", "gpfs", "ntfs", "zonefs", "an image"])
 def test_linux_a_filesystem_out_of_inodes_is_a_problem(monkeypatch, capsys, tmp_path, fstype, files, ffree, cell, code):
     run = _linux(monkeypatch, tmp_path, "/dev/none", sdb1_mounted=True)
     mountinfo = tmp_path / "mountinfo"

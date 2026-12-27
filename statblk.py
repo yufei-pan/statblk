@@ -662,7 +662,8 @@ def get_statvfs_use_size(mountpoint, timeout=None, dev=None, whole=False, inodes
 	whole: on macOS, count volumes of 2^32 blocks or more in full (macos_whole_counts), where diskutil's figures, which
 	macos_use_size takes, are not there.
 	inodes: a list that gets the inodes used and those free, where the filesystem counts them: not btrfs, FAT or exFAT (0 of 0),
-	nor Ceph or bcachefs (more free than there are).
+	nor one that says more are free than there are (WSL's /mnt/c), nor Ceph, whose 2^64-1 free ones are -1 here: Python reads each count
+	as a signed number.
 	"""
 	if timeout is None:
 		st = _statvfs(mountpoint, dev, whole)
@@ -674,7 +675,7 @@ def get_statvfs_use_size(mountpoint, timeout=None, dev=None, whole=False, inodes
 	total = st.f_blocks * block_size
 	avail = st.f_bavail * block_size
 	used = (st.f_blocks - st.f_bfree) * block_size
-	if inodes is not None and 0 < st.f_files >= st.f_ffree:
+	if inodes is not None and st.f_files > 0 and 0 <= st.f_ffree <= st.f_files:
 		inodes.extend((st.f_files - st.f_ffree, st.f_ffree))
 	return total, used, avail
 
@@ -1332,8 +1333,9 @@ def keep_fstype(device_name, fstype, formated_only, show_squashfs):
 # macOS what diskutil calls read-only media.
 ALWAYS_FULL_FSTYPES = {'iso9660', 'cd9660', 'squashfs', 'erofs', 'cramfs', 'devfs'}
 # Those that count inodes with no limit in it: the older ntfs driver gives as many as its table has room for now, and the table
-# grows; zonefs has a file for each zone of the disk, and none is ever free.
-NO_INODE_LIMIT_FSTYPES = {'ntfs', 'zonefs'}
+# grows; zonefs has a file for each zone of the disk, and none is ever free; GPFS can say 100% on a node while the filesystem has room
+# for many more, until its own mmdf has run (IBM's support page "Different df -i and mmdf results against GPFS file system").
+NO_INODE_LIMIT_FSTYPES = {'ntfs', 'zonefs', 'gpfs'}
 
 def df_use_percent(used_bytes, avail_bytes):
 	"""FSUSE% like GNU df Use%: used / (used + avail for non-root), rounded

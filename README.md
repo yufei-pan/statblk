@@ -56,7 +56,7 @@ By default every column that has data is shown (a column that is empty for every
 | `DISCARD` | TRIM / discard support |
 | `READ` | Read throughput: the device's since-boot average on the first query, the live rate on later watch refreshes (see [READ / WRITE numbers](#read--write-numbers)) |
 | `WRITE` | Write throughput, same as `READ` |
-| `IUSE%` | Inodes used, as `df -i` counts them: at 100% a filesystem takes no new file, however much space is free. Blank where the filesystem has no limit to them, or gives none (btrfs, FAT, exFAT, the kernel's NTFS, and on macOS); `N/A` on a filesystem that is read-only; `TIMEOUT` and `ERROR` as in `FSUSE%`. The table shows this column only when one is at `--max_use` (90%) or above |
+| `IUSE%` | Inodes used, as `df -i` counts them: at 100% a filesystem takes no new file, however much space is free. Blank where the filesystem has no limit to them, or gives none to go by (btrfs, FAT, exFAT, the kernel's NTFS, Ceph, GPFS, and on macOS); `N/A` on a filesystem that is read-only; `TIMEOUT` and `ERROR` as in `FSUSE%`. The table shows this column only when one is at `--max_use` (90%) or above |
 
 Use `-o` / `--output` to select columns (comma-separated) or `-x` / `--exclude` to omit columns. Columns named with `-o` are always shown, even when empty; `--show_empty_columns` keeps empty columns in the default view. JSON output (`-j` / `-J`) always includes every selected column, `IUSE%` too.
 
@@ -180,7 +180,7 @@ Uses `diskutil` and `mount`, found in `/usr/sbin` and `/sbin` too when `PATH` la
 
 - **Exit 1 where 1.73 exited 0** (Linux):
   - a filesystem that has used 90% (`--max_use`) or more of its inodes, as `df -i` counts them: at 100% it takes no new file, however much space is free. The new column `IUSE%` shows it. `-x IUSE%` turns this check off, and a run with `-x FSUSE%` leaves it out as well;
-  - a redundant md array that runs without one of its disks, also while a new one is being rebuilt, and a btrfs that was mounted without one of its devices (`SMART` is `DEGRADED`);
+  - a redundant md array that runs without one of its disks, also while a new one is being rebuilt, and a btrfs that was mounted without one of its devices (`SMART` is `DEGRADED`). Where that is on purpose, `-D -v '^md9'` leaves the array's rows out (a volume on it needs a pattern of its own), and their `FSUSE%` with them;
   - a full btrfs whose mount names no device that is there (`/` as `/dev/root`, an LV renamed since, the host's `/dev/mapper` name in a container): 1.73 had a row for it only with `-P`.
 - **Exit 3 where 1.73 exited 0** (Linux): a btrfs on several disks of which one has left the system. The lost disk has a row, with `SMART` `UNKNOWN`; 1.73 told only the disk that the mount names.
 - **No longer exit 1**: a healthy disk whose smartctl takes 2 to 30 s to answer (busy with a scrub, say), and with `-P` a mount that slow. `--check` waits up to 30 s by default now, a table 2 s as before, so a run on a host with a stuck disk or a hung mount takes that long; `-t 2` brings the old limit back.
