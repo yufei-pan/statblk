@@ -586,12 +586,12 @@ _HUNG_STATVFS = {}
 STATVFS_MIN_WAIT = 0.5
 
 class CoveredMount(OSError):
-	"""The mount's path does not lead to it: another filesystem is mounted over it or over a folder above it, or it was
-	unmounted since the mounts were read."""
+	"""The mount's path does not lead to it: another filesystem is mounted over it or over a folder above it (covered_mounts),
+	or it was unmounted since the mounts were read (_statvfs)."""
 
 def _statvfs(mountpoint, dev):
 	"""os.statvfs of the filesystem of device number dev (None: whichever is there). It goes by the path, where another
-	filesystem can answer instead, or nothing be (one mounted over /srv has no /srv/data): CoveredMount then."""
+	filesystem answers, or nothing is, once it was unmounted or mounted over since the mounts were read: CoveredMount then."""
 	try:
 		st = os.statvfs(mountpoint)
 		if dev is None or os.stat(mountpoint).st_dev == dev:
@@ -726,9 +726,9 @@ def read_size(sysfs_block_path):
 
 # DEV: the device number (st_dev) of a filesystem that the kernel says a disk holds, else None: a network or memory
 # filesystem, btrfs (its numbers are its own), and any on macOS, whose mount does not say. READ_ONLY: the filesystem itself is
-# (not only this mount of it), as an image always is.
-MountEntry = namedtuple("MountEntry", ["MOUNTPOINT", "FSTYPE", "DEV", "READ_ONLY"])
-MountEntry.__new__.__defaults__ = (False,)
+# (not only this mount of it), as an image always is. COVERED: its mount point does not lead to it (covered_mounts; Linux only).
+MountEntry = namedtuple("MountEntry", ["MOUNTPOINT", "FSTYPE", "DEV", "READ_ONLY", "COVERED"])
+MountEntry.__new__.__defaults__ = (False, False)
 
 def parse_mountinfo_line(line):
 	"""Parse one /proc/self/mountinfo line into (device, MountEntry). The device is the one the kernel has under the line's
@@ -762,6 +762,45 @@ def parse_mountinfo_line(line):
 	else:
 		device_name = _real_device(_decode_proc_path(parts[dash_idx + 2]))
 	return device_name, MountEntry(mount_point, fstype, os.makedev(major, minor) if major else None, parts[-1].split(',')[0] == 'ro')
+
+def covered_mounts(lines):
+	"""The ids of the mounts, of the lines of /proc/self/mountinfo, that their own mount point does not lead to: another one is
+	mounted over them, or over a folder above them. An autofs that waits to be asked counts as any other.
+
+	The kernel walks a path folder by folder, and goes on in what is mounted on each. So a mount is reached where its parent is,
+	where the parent has no other mount on a folder on the way, and where nothing is mounted on the mount itself. What is mounted
+	over / is never reached, and covers nothing: a path starts at the root, and looks at no mount there.
+
+	>>> root, data, below, over = '20 1 8:1 / / rw', '21 20 8:2 / /a rw', '22 21 8:3 / /a/b rw', '23 20 8:4 / /c/d rw'
+	>>> covered_mounts([root, data, below, over])
+	set()
+	>>> sorted(covered_mounts([root, data, below, over, '24 21 0:9 / /a rw', '25 20 0:9 / /c rw']))  # over /a, and over /c
+	['21', '22', '23']
+	"""
+	mounts = {}
+	for line in lines:
+		mount, parent, _number, _root, point = (line.split(' ', 5) + [''] * 5)[:5]
+		mounts[mount] = (None if parent == mount else parent, point)  # (the first root of all is its own parent)
+	places = set(mounts.values())
+	reached = {}
+	for mount in mounts:
+		# up to one that is known, or to the root, whose parent is not listed; then down again (no recursion: mounts can be
+		# stacked by the thousand)
+		chain = []
+		while mount in mounts and mount not in reached:
+			chain.append(mount)
+			reached[mount] = False
+			mount = mounts[mount][0]
+		way = reached.get(mount, True)
+		for mount in reversed(chain):
+			parent, point = mounts[mount]
+			if point == '/':
+				way = parent not in mounts
+			else:
+				folders = point.split('/')
+				way = way and not any((parent, '/'.join(folders[:n])) in places for n in range(2, len(folders)))
+			reached[mount] = way
+	return {mount for mount, (parent, point) in mounts.items() if not reached[mount] or (point != '/' and (mount, point) in places)}
 
 def lost_disks(mount_table, block_devices):
 	"""The devices whose disk has left the system (a dead NVMe controller, a drive its HBA dropped, a pulled USB disk).
@@ -829,12 +868,12 @@ def parseMount(timeout=0, unanswered=None):
 	the timeout stopped it; 127: not found; any other: it failed), or None on Linux, where /proc/self/mountinfo could not
 	be read. What was read is still used."""
 	mount_table = defaultdict(list)
-	def add(parsed):
+	def add(parsed, covered=False):
 		# Skip autofs triggers: stat-ing them mounts the target (df skips them
 		# too); the real filesystem shows up as its own entry once mounted.
 		if parsed and parsed[1].FSTYPE != 'autofs':
 			device_name, entry = parsed
-			mount_table[device_name].append(entry)
+			mount_table[device_name].append(entry._replace(COVERED=covered))
 	if IS_DARWIN:
 		task = multiCMD.run_command(MOUNT_PATH, timeout=timeout, quiet=True, return_object=True, use_sudo=False)
 		if task.returncode != 0 and unanswered is not None:
@@ -847,8 +886,10 @@ def parseMount(timeout=0, unanswered=None):
 		# locale) reaches statvfs as the same bytes. 1.63 dropped them, and its statvfs failed (FSUSE% ERROR).
 		# newline: a carriage return in a mount point, which the kernel does not escape, ends no line.
 		with open(MOUNTINFO_PATH, 'r', encoding=sys.getfilesystemencoding(), errors='surrogateescape', newline='\n') as f:
-			for line in f:
-				add(parse_mountinfo_line(line))
+			lines = f.readlines()
+		covered = covered_mounts(lines)
+		for line in lines:
+			add(parse_mountinfo_line(line), line.split(' ', 1)[0] in covered)
 	except Exception as e:
 		debug_exc('parseMount', e)
 		if unanswered is not None:
@@ -1355,8 +1396,8 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 	a zero size, a blank FSTYPE whose source did not answer in full is not "no filesystem", and throughput not read
 	(macOS has none to read) is not idle. Such a row stays, with SIZE, FSTYPE, READ or WRITE blank. A pattern is matched
 	against what was read, so it can still drop a row whose value was not. A mount whose statvfs failed stays
-	too, with SIZE blank and FSUSE% ERROR (one that hung: TIMEOUT). One that another mount covers or hides (Linux, a filesystem on a
-	listed disk, not btrfs) has SIZE blank and FSUSE% N/A.
+	too, with SIZE blank and FSUSE% ERROR (one that hung: TIMEOUT). One that another mount covers or hides (Linux) has SIZE blank and
+	FSUSE% N/A.
 
 	A mounted filesystem whose disk has left the system (lost_disks) has its row too, with SMART UNKNOWN: its FSUSE% is
 	what the kernel remembers. A volume on such a disk reads UNKNOWN too.
@@ -1554,8 +1595,8 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 			device_properties['UUID'] = uuid_dict[device_name]
 		mount_points = mount_table.get(device_name, [])
 		if best_only:
-			if mount_points:
-				mount_points = [sorted(mount_points, key=lambda x: len(x.MOUNTPOINT))[0]]
+			if mount_points:  # one that can be read, where there is one
+				mount_points = [min(mount_points, key=lambda x: (x.COVERED, len(x.MOUNTPOINT)))]
 		if mount_points:
 			for mount_entry in mount_points:
 				device_properties['FSTYPE'] = mount_entry.FSTYPE
@@ -1564,6 +1605,8 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 				device_properties['MOUNTPOINT'] = mount_entry.MOUNTPOINT
 				statvfs_wait = None if deadline is None else max(_remaining(deadline), STATVFS_MIN_WAIT)
 				try:
+					if mount_entry.COVERED:
+						raise CoveredMount(f"another filesystem is mounted over {mount_entry.MOUNTPOINT}")
 					usage = get_statvfs_use_size(device_properties['MOUNTPOINT'], timeout=statvfs_wait,
 						dev=mount_entry.DEV if listed else None)  # (GPFS's number is not a listed device's)
 					not_read = 'TIMEOUT'  # statvfs gave no answer in time

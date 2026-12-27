@@ -86,17 +86,13 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Approved: chief's decision C804, 2026-12-15 (not the user's words; the user may reverse it): option (A), a known
   limitation with the README sentence 1.72 has. Undo: "wait for lsblk before statblk starts smartctl".
 
-### A btrfs under another mount, on several disks, or with the source `/dev/root` can read healthy
+### A btrfs on several disks, or with the source `/dev/root`, can read healthy
 - Kind: deferred
-- What the operator sees: three cases, all as in 1.72. A btrfs that another filesystem is mounted over has the `SIZE` and
-  `FSUSE%` of the one on top, so a full one can pass `--check` (or, where the path is gone under the one on top, `ERROR`,
-  exit 3). A btrfs on several disks has `SMART` `UNKNOWN` only when the disk its source names has left the system, not
-  when another has (statbtrfs tells). A btrfs `/` that the kernel mounted itself, with the source `/dev/root`, has a row
-  only with `-P`, so a full one passes.
-- Why: statblk tells both a mount's disk and what is mounted over it by the mount's device number, and btrfs's is no disk's.
-  With `-P` a covered network, memory or ZFS filesystem reads as the first case too.
-- Revisit when: the next version: the mount and parent ids in `/proc/self/mountinfo` tell what covers what, for every
-  filesystem.
+- What the operator sees: two cases, both as in 1.72. A btrfs on several disks has `SMART` `UNKNOWN` only when the disk its
+  source names has left the system, not when another has (statbtrfs tells). A btrfs `/` that the kernel mounted itself, with
+  the source `/dev/root`, has a row only with `-P`, so a full one passes.
+- Why: statblk tells a mount's disk by the mount's device number, and btrfs's is no disk's.
+- Revisit when: the next version.
 
 ### A redundant md array that has dropped a disk reads healthy
 - Kind: deferred
