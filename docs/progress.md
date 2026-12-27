@@ -16,6 +16,9 @@ Open work lives here and nowhere else (RULES, "Long work: the progress file"). E
 - **Two mounts at one place with one parent (seen on CentOS 7):** the path reaches the first one, and the second one's row shows the first one's figures, as in 1.73. statbtrfs 0.56 has the rule. State: not started. From: the runs of 1.74, 2026-12-27, not asked.
 - **What could go:** on macOS `statfs` alone gives the figures, now that it has run on a Mac, and with it what is left of the device check in `_statvfs`. State: not started. From: the review of 1.74, 2026-12-27, not asked.
 
+### statblk 1.76 (after 1.75)
+- **On a Mac a mounted disk image (`.dmg`) makes `--check` exit 3** where `smartctl` is installed: the image reads `UNKNOWN`, as it has no SMART; a loop device on Linux reads nothing there. To be looked up first: how `diskutil` or `system_profiler` tells an image from a disk. State: not started. From: the run of 1.75 on the Mac, 2026-12-27, not asked; 1.74 does the same.
+
 ### Standing rows
 - **Deferred work** is in `docs/limitations.md` (entries of kind "deferred"); each names when it is revisited.
 
