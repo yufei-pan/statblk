@@ -56,7 +56,7 @@ By default every column that has data is shown (a column that is empty for every
 | `DISCARD` | TRIM / discard support |
 | `READ` | Read throughput: the device's since-boot average on the first query, the live rate on later watch refreshes (see [READ / WRITE numbers](#read--write-numbers)) |
 | `WRITE` | Write throughput, same as `READ` |
-| `IUSE%` | Inodes used, as `df -i` counts them: at 100% a filesystem takes no new file, however much space is free. Blank where the filesystem has no limit to them, or gives none (btrfs, FAT, exFAT, the kernel's NTFS, and on macOS); `TIMEOUT`, `ERROR` and `N/A` as in `FSUSE%`. The table shows this column only when one is at `--max_use` (90%) or above |
+| `IUSE%` | Inodes used, as `df -i` counts them: at 100% a filesystem takes no new file, however much space is free. Blank where the filesystem has no limit to them, or gives none (btrfs, FAT, exFAT, the kernel's NTFS, and on macOS); `N/A` on a filesystem that is read-only; `TIMEOUT` and `ERROR` as in `FSUSE%`. The table shows this column only when one is at `--max_use` (90%) or above |
 
 Use `-o` / `--output` to select columns (comma-separated) or `-x` / `--exclude` to omit columns. Columns named with `-o` are always shown, even when empty; `--show_empty_columns` keeps empty columns in the default view. JSON output (`-j` / `-J`) always includes every selected column, `IUSE%` too.
 

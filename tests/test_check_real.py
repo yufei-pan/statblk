@@ -1201,3 +1201,20 @@ def test_mac_has_no_inodes_to_run_out_of(monkeypatch, capsys):
     _code, [table], _out, _err = _run_tables(monkeypatch, capsys, ["-t", "2", "-o", "NAME,FSUSE%,IUSE%"], run,
                                              usage=statblk.get_statvfs_use_size)
     assert ["disk3s5", "40%", ""] in table
+
+
+def test_linux_the_masks_of_a_container_are_not_out_of_inodes(monkeypatch, capsys, tmp_path):
+    # Real: what runc mounts over /proc/acpi, /sys/firmware and others in each container, beside a tmpfs that is used up. README
+    # tells a container to judge its own mounts with `--check -x SMART -P`.
+    run = _linux(monkeypatch, tmp_path, "/dev/none")
+    with open(str(tmp_path / "mountinfo"), "a") as mountinfo:
+        mountinfo.write("2498 3075 0:270 / /proc/acpi ro,relatime - tmpfs tmpfs ro,size=4k,nr_inodes=1,inode64\n"
+                        "2599 3075 0:271 / /few rw,relatime - tmpfs few rw,size=8192k,nr_inodes=20,inode64\n")
+    asked = {"/": _statvfs(files=1000, ffree=900), "/proc/acpi": _statvfs(1, 1, 1, files=1, ffree=0),
+             "/few": _statvfs(files=20, ffree=1)}
+    _asks(monkeypatch, lambda path: asked[path](path))
+    argv = ["--check", "-x", "SMART", "-P", "-t", "2"]
+    assert _run(monkeypatch, capsys, argv, run, usage=statblk.get_statvfs_use_size) == (1, ["few"], "T\n", "")
+    _code, [table], _out, _err = _run_tables(monkeypatch, capsys, ["-P", "-t", "2", "-o", "MOUNTPOINT,IUSE%"], run,
+                                             usage=statblk.get_statvfs_use_size)
+    assert ["/proc/acpi", "N/A"] in table and ["/few", "95%"] in table

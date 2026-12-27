@@ -1741,9 +1741,13 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 				full_by_design = (mount_entry.FSTYPE in ALWAYS_FULL_FSTYPES or (mount_entry.FSTYPE == 'udf' and mount_entry.READ_ONLY)
 					or macos_info.get(device_name, {}).get('READ_ONLY'))
 				device_properties['FSUSE%'] = 'N/A' if full_by_design else df_use_percent(used_bytes, avail_bytes)
-				# Not on macOS: APFS and HFS+ number their files, and have no table of inodes to use up.
-				limited = inodes and not IS_DARWIN and mount_entry.FSTYPE not in NO_INODE_LIMIT_FSTYPES
-				device_properties['IUSE%'] = 'N/A' if full_by_design else df_use_percent(*inodes) if limited else ''
+				# Not on macOS: APFS and HFS+ number their files, and have no table of inodes to use up. And where nobody can make a
+				# file, none is wanting: runc hides /proc/acpi, /sys/firmware and the like in a container under read-only tmpfs mounts
+				# of one inode, which is the folder's own.
+				if not inodes or IS_DARWIN or mount_entry.FSTYPE in NO_INODE_LIMIT_FSTYPES:
+					device_properties['IUSE%'] = ''
+				else:
+					device_properties['IUSE%'] = 'N/A' if full_by_design or mount_entry.READ_ONLY else df_use_percent(*inodes)
 				device_properties['SIZE'] = format_size(size_bytes, print_bytes, use_1024)
 				output_list.append([device_properties[output_field] for output_field in output_fields])
 		elif not idle:
