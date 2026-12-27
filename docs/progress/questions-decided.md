@@ -46,3 +46,17 @@ The rows of docs/progress.md's "Questions waiting for the user" that were decide
   - (6) For programs that use the library: `main()` sets SIGCHLD, so a call from another thread than the main one raises ValueError; the fields of `MountEntry` changed.
   - (7) Reviews with fewer readers than the rule asks: one outside second opinion was out (its plan's limit).
   - (8) Agents' rule slips, nothing in the repo or on a machine affected: foreground waits, a container outside the queue, a heredoc.
+
+Moved here word for word on 2026-12-27, with 1.75's release:
+
+- **Calls to confirm from 1.74 (released 2026-12-27; no answer needed unless you would reverse one):**
+  - (1) `--check` can end otherwise than in 1.73, so run it once by hand before cron does. 1 where a filesystem has used 90% of its inodes, where an md array or a btrfs runs without one of its disks (also while a new one is being rebuilt, also where you made it so on purpose), or for a full btrfs that 1.73 passed over; 3 for a btrfs that lost a disk and a multipath disk without a path; no longer 3 for a CD drive.
+  - (2) `--check` waits up to 30 s for an answer, where it waited 2: a healthy disk that is busy no longer counts as a problem. On a host with a stuck disk the check takes that long. A table still waits 2 s.
+  - (3) A `-x FSUSE%` in a crontab: cron cuts the line at a bare `%`, so statblk got `-x FSUSE`, which 1.73 ignored. 1.74 takes the name, and then checks neither space nor inodes. The notes and README say so first.
+  - (4) A full filesystem that another one is mounted over reads `N/A`, so `--check` ends 0 for it, whatever its type.
+  - (5) On a narrow terminal, and under `watch`, `UUID`, `SERIAL` and `MODEL` are left out where the table does not fit; `-R`, `-o`, JSON and a pipe keep all.
+  - (6) Decided by chief, not by you (C1598), each with its entry and its undo in docs/limitations.md: a btrfs without one of its disks on a kernel before 5.6 (CentOS 7) reads healthy, `statbtrfs` tells it; `/` on a btrfs that no mount names (a source `/dev/root`, and a second btrfs in another namespace) has no row without `-P`; the rates since boot read too high once a disk has been busy for some 49 days; a smartctl of another user that is stuck does not count, so each further user can add one.
+  - (7) On a Mac with `smartctl` installed a healthy SSD can read `UNKNOWN` in one run and `OK` in the next. Found in the last run before the release; no exit code there was worse than in 1.73, so it did not hold the release: deferred to 1.75.
+  - (8) Security: what `--check` says to root no longer depends on other users' processes or mounts. Whoever shares hosts with others should upgrade; the notes say so.
+  - (9) Reviews with fewer readers than the rule asks: three outside second opinions were out (their plans' limits). The security review was finished by a second reader, as the first one was stopped.
+  - (10) Agents' rule slips, nothing in the repo or on a machine affected: heredocs (some by the main session, into its own notes), `$(` inside double quotes, `rm -f` on a variable path of their own twice, foreground waits, one read of a device's size on the host.
