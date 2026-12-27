@@ -126,13 +126,3 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   disks an md array lacks.
 - Revisit when: the next version: first measure, on a real volume activated without one disk, what `/sys` shows of it
   (`dmsetup status` needs root), then build the check on that.
-
-### On a Mac a healthy SSD can read `UNKNOWN` in one run and `OK` in the next
-- Kind: deferred
-- What the operator sees: with `smartctl` installed, some of the disks that macOS makes of its one SSD (`disk0` and the APFS
-  containers on it) read `UNKNOWN`, others `OK`, and `statblk --check` exits 3 then: at least one did in 10 of 14 runs of 1.74 on
-  a laptop with macOS 26 (2026-12-27). 1.73 was not run with smartctl there.
-- The way out: `-x SMART` in a cron job, or `smartctl -H disk0` by hand.
-- Why: statblk starts a smartctl for each of those disks, all at once, and they are one SSD, which seems to answer one at a time
-  (thought, not run by itself yet).
-- Revisit when: the next version: measure that, then ask one after the other on macOS, or once for each SSD.

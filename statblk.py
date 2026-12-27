@@ -1470,7 +1470,7 @@ def start_smartctl(block_devices, timeout):
 
 def start_smartctl_on(disks, timeout):
 	"""Start `smartctl -n standby -H` on each of disks (a /dev path, or None: no disk; a disk twice gets one) that has
-	SMART, every one in one multiCMD call that does not wait: with --sudo (multiCMD.set_sudo) the only call that runs under
+	SMART, on macOS one after the other, every one in one multiCMD call that does not wait: with --sudo (multiCMD.set_sudo) the only call that runs under
 	sudo, so a refresh signs in once (one `sudo -v`), and no call, so no sudo, when no disk needs one. Returns {disk: its
 	Task}, None for a disk where a smartctl older than timeout (STUCK_AGE_WITH_NO_TIMEOUT at 0) is still running
 	(find_stuck_smartctl), which gets no new one."""
@@ -1486,9 +1486,10 @@ def start_smartctl_on(disks, timeout):
 		if os.path.realpath(disk) not in stuck_disks:
 			to_start.append(disk)
 	if to_start:
-		# max_threads=0: all at once, as one call each did (a call that does not wait runs one at a time by default)
+		# max_threads=0: all at once. On macOS one after the other: disk0 and the APFS containers on it are one SSD, which takes one
+		# smartctl at a time; a second one says "IOCreatePlugInInterfaceForService failed" (measured on macOS 26 with smartctl 7.5)
 		tasks = multiCMD.run_commands([f'{SMARTCTL_PATH} -n standby -H {disk}' for disk in to_start], timeout=timeout,
-			max_threads=0, quiet=True, wait_for_return=False, return_object=True)
+			max_threads=1 if IS_DARWIN else 0, quiet=True, wait_for_return=False, return_object=True)
 		smart_infos.update(zip(to_start, tasks))
 	return smart_infos
 

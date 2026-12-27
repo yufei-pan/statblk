@@ -173,7 +173,7 @@ Uses sysfs, `/proc/self/mountinfo`, `lsblk`, and optionally `smartctl`.
 
 ### macOS
 
-Uses `diskutil` and `mount`, found in `/usr/sbin` and `/sbin` too when `PATH` lacks them (cron's does). READ and WRITE are blank (`null` in `-J`): macOS has no per-device throughput to read, so `-A` filters nothing. APFS snapshot nodes such as the sealed system volume (`disk3s1s1` on `/`) are listed. Every device is listed, mounted or not, except one whose size reads 0 (shown with `--show_zero_size_devices`). `DISCARD` is `diskutil`'s `Solid State`. A mounted volume's `SIZE` and `FSUSE%` are what `statfs` says, whose total and free space `df` shows too, also for a volume of 2^32 blocks or more (16 TiB at 4 KiB a block), of which `statvfs` counts only a part before Python 3.13.
+Uses `diskutil` and `mount`, found in `/usr/sbin` and `/sbin` too when `PATH` lacks them (cron's does). READ and WRITE are blank (`null` in `-J`): macOS has no per-device throughput to read, so `-A` filters nothing. APFS snapshot nodes such as the sealed system volume (`disk3s1s1` on `/`) are listed. Every device is listed, mounted or not, except one whose size reads 0 (shown with `--show_zero_size_devices`). `DISCARD` is `diskutil`'s `Solid State`. A mounted volume's `SIZE` and `FSUSE%` are what `statfs` says, whose total and free space `df` shows too, also for a volume of 2^32 blocks or more (16 TiB at 4 KiB a block), of which `statvfs` counts only a part before Python 3.13. `smartctl` runs on one disk after the other: `disk0` and the APFS containers on it are one SSD, which takes one at a time (so the disks that come after one whose smartctl is stuck read `UNKNOWN`).
 
 ## Upgrading to 1.75 from 1.74
 
@@ -181,7 +181,7 @@ Uses `diskutil` and `mount`, found in `/usr/sbin` and `/sbin` too when `PATH` la
   - an ext4 in which the kernel has found an error since its last `e2fsck`, read-only since then or not (`SMART` is `FS ERRORS`, a new value). The kernel's count is on the disk, so an old error counts too, until `e2fsck -f` has gone over the filesystem (not mounted; `/` at a boot that checks it). `-x SMART` leaves it out, with all that `SMART` says.
 - **Exit 1 where 1.74 exited 3** (Linux): such an ext4 whose disk has left the system, or gives no SMART.
 - **No longer exit 1 or 3** (CentOS 7's kernel): where it has two mounts at one place, a path reaches the first; the second one's `FSUSE%` is `N/A` now, and was the first one's.
-- **On macOS**, exit 1 for a sparse image of 16 TiB or more on a disk that has little room left for it: its `FSUSE%` goes by that room, as that of a smaller one always did, and not by what `diskutil` says of the image.
+- **On macOS**, no longer exit 3 in some runs for a healthy SSD (with `smartctl` installed `disk0` or an APFS container on it read `UNKNOWN`); and exit 1 for a sparse image of 16 TiB or more on a disk that has little room left for it: its `FSUSE%` goes by that room, as that of a smaller one always did, and not by what `diskutil` says of the image.
 
 Also new:
 
@@ -201,7 +201,7 @@ Also new:
 - **No longer exit 1**: a healthy disk whose smartctl takes 2 to 30 s to answer (busy with a scrub, say), and with `-P` a mount that slow. `--check` waits up to 30 s by default now, a table 2 s as before, so a run on a host with a stuck disk or a hung mount can take that long (a monitoring agent may give up sooner); `-t 2` brings the old limit back. Nor a disk because of another user's `smartctl`: only root's and your own count (`TIMEOUT`).
 - **No longer exit 3** (Linux): a CD or DVD drive, a VM's virtual one too: it has no SMART, so its cell is blank.
 - **No longer exit 1 or 3** (Linux): a filesystem that another one is mounted over, or over a folder above it, reads `FSUSE%` `N/A`. 1.73 did that only for one on a disk, and only where the mount on top answered: else it read `TIMEOUT` or `ERROR`, and for a btrfs, or with `-P` a network, memory or ZFS filesystem, it could show and judge the figures of the one on top.
-- **On macOS**: exit 1 for a nearly full volume of 2^32 blocks or more (16 TiB at 4 KiB a block) also where `diskutil` does not answer; no longer 1 while a full read-only disk image (an installer's `.dmg`) is mounted; no longer always 3 (`NO SMARTCTL`) under cron with Homebrew's smartctl, whose folder cron's `PATH` lacks (a Mac's own SSD can still read `UNKNOWN` in one run and `OK` in the next: [docs/limitations.md](docs/limitations.md)).
+- **On macOS**: exit 1 for a nearly full volume of 2^32 blocks or more (16 TiB at 4 KiB a block) also where `diskutil` does not answer; no longer 1 while a full read-only disk image (an installer's `.dmg`) is mounted; no longer always 3 (`NO SMARTCTL`) under cron with Homebrew's smartctl, whose folder cron's `PATH` lacks (a Mac's own SSD can still read `UNKNOWN` in one run and `OK` in the next, until 1.75).
 
 Also new:
 

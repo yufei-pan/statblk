@@ -219,8 +219,11 @@ def test_get_drives_info_starts_the_smartctl_commands_in_one_call_with_sudo_left
 
 
 def test_mac_sudo_signs_in_once_for_smartctl_and_diskutil_and_mount_run_without_it(monkeypatch, capsys, tmp_path):
-    # The test Mac's own diskutil and mount output (tests/macos26.txt) from stand-ins; its whole disks get a smartctl.
-    log = _stand_ins(monkeypatch, tmp_path)
+    # The test Mac's own diskutil and mount output (tests/macos26.txt) from stand-ins; its whole disks get a smartctl, one after
+    # the other: disk0 and the APFS containers on it are one SSD, and a second smartctl on it fails, as this one does.
+    one_at_a_time = (f'mkdir {tmp_path}/ssd || {{ echo "Smartctl open device: $disk failed: IOCreatePlugInInterfaceForService failed"\n'
+                     f'exit 2\n}}\nsleep 0.1\nrmdir {tmp_path}/ssd\n')
+    log = _stand_ins(monkeypatch, tmp_path, smartctl=one_at_a_time)
     capture = tmp_path / "capture"
     capture.mkdir()
     (capture / "diskutil").write_text("\n".join(MACOS26_DISKUTIL) + "\n")
