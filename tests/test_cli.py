@@ -415,3 +415,81 @@ def test_a_parent_that_ignores_sigchld_hides_no_failed_command(tmp_path):
     for name in commands:
         assert statblk.cut_note(name, 30, 1) in done.stderr, done.stderr
     assert done.returncode in (1, 3)  # 1 where this machine has a filesystem over 90%
+
+
+_A_TABLE = """
+import sys
+sys.path.insert(0, sys.argv.pop(1))
+import json, os
+import statblk
+rows = json.loads(os.environ.pop("ROWS"))
+statblk.get_drives_info = lambda **k: rows
+sys.exit(statblk.main())
+"""
+
+
+def _on_a_terminal(rows, argv, out="terminal", err="terminal", columns=80, env=()):
+    """main() with these rows, each of its two outputs on a terminal of so many columns or in a pipe: (exit, terminal, pipes)."""
+    import fcntl
+    import pty
+    import select
+    import struct
+    import termios
+    try:
+        master, slave = pty.openpty()
+    except OSError as e:
+        pytest.skip(f"no pseudo-terminal here: {e}")
+    try:
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, columns, 0, 0))
+        to = {"terminal": slave, "pipe": subprocess.PIPE}
+        done = subprocess.run([sys.executable, "-c", _A_TABLE, str(ROOT)] + argv, stdin=slave, stdout=to[out], stderr=to[err],
+                              env=dict(os.environ, ROWS=json.dumps(rows), **dict(env)), timeout=60)
+        seen = b""
+        while "terminal" in (out, err) and select.select([master], [], [], .3 if seen else 3)[0]:
+            seen += os.read(master, 65536)
+    finally:
+        os.close(master)
+        os.close(slave)
+    return done.returncode, seen.decode(), ((done.stdout or b"") + (done.stderr or b"")).decode()
+
+
+WHICH_DISK = [  # the default columns of a host with NVMe disks: 80 columns leave each its heading's width
+    ["NAME", "FSTYPE", "SIZE", "FSUSE%", "MOUNTPOINT", "SMART", "UUID", "MODEL", "SERIAL", "DISCARD", "READ", "WRITE"],
+    ["nvme10n1p2", "xfs", "3.49 TiB", "42%", "/srv/scratch/data", "FAILED!", "0d9a1e5c-3f6b-4d53-9a2e-7a0c1b2d3e4f", "M" * 30, "S" * 20,
+     "Yes", "350 MiB/s", "120 MiB/s"],
+    ["c" * 90, "xfs", "3.49 TiB", "42%", "/srv", "", "", "", "", "Yes", "350 MiB/s", "120 MiB/s"],  # a Ceph OSD's volume
+]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal")
+def test_a_narrow_terminal_shows_which_disk_it_is_and_what_is_wrong_with_it():
+    # Up to 1.73 every column was cut to its heading on 80 columns: `nv..` and `FAI..`.
+    _code, table, _ = _on_a_terminal(WHICH_DISK, [])
+    lines = table.splitlines()
+    assert lines[2].startswith("nvme10n1p2") and "|FAILED!|" in lines[2], table
+    assert lines[3].startswith("c" * 30 + "..|"), table  # a name longer than any kernel's gives way
+    assert "|0d..|" in lines[2]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal")
+@pytest.mark.parametrize("argv, err, said", [
+    (["nvme3"], "terminal", True), (["-v", "."], "terminal", True), (["nvme3"], "pipe", False),
+    (["-D", "nvme3"], "terminal", False), ([], "terminal", False),
+], ids=["pattern", "-v", "stderr in a pipe", "-D", "no pattern"])
+def test_an_empty_table_says_at_a_terminal_what_a_pattern_is_matched_against(argv, err, said):
+    # `statblk -o FSUSE%,MOUNTPOINT nvme3n1p2` printed the two headings and nothing else
+    code, seen, piped = _on_a_terminal([["FSUSE%", "MOUNTPOINT"]], argv, out="pipe", err=err)
+    assert code == 0 and "FSUSE%" in piped
+    assert ("a pattern is matched against the columns shown" in seen + piped) is said
+
+
+@pytest.mark.parametrize("encoding, label", [("ascii", "Donn\\xe9es \\u65e5"), ("latin-1", "Donn\xe9es \\u65e5"),
+                                             ("utf-8", "Donn\xe9es \u65e5")])
+@pytest.mark.parametrize("check, code", [([], 0), (["--check"], 3)], ids=["table", "--check"])
+def test_a_label_that_stdout_cannot_encode_ends_no_run(encoding, label, check, code):
+    # Python 3.6 in the C locale (cron on EL8): a traceback, and exit 1, --check's code for a problem
+    rows = [["NAME", "LABEL", "SMART"], ["sda1", "Donn\xe9es \u65e5", "UNKNOWN"]]
+    done = subprocess.run([sys.executable, "-c", _A_TABLE, str(ROOT)] + check, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          env=dict(os.environ, ROWS=json.dumps(rows), PYTHONIOENCODING=encoding), timeout=60)
+    assert (done.returncode, done.stderr) == (code, b"")
+    assert label in done.stdout.decode(encoding)

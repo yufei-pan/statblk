@@ -82,7 +82,7 @@ From the second watch refresh on, READ / WRITE are **live rates**: bytes transfe
 | `-J`, `--json_objects` | Print JSON as a list of objects: `SIZE`/`READ`/`WRITE` in bytes and `FSUSE%` and `IUSE%` as integers (`null` when unavailable) |
 | `-b`, `--bytes` | Print sizes and throughput as raw byte counts |
 | `-H`, `--si` | Use powers of 1000 (SI) instead of 1024 for sizes |
-| `-R`, `--full` | Do not truncate long values to the terminal's width (a table that goes to a pipe or a file is whole anyway, unless `COLUMNS` is in the environment, as under `watch`), and show each `NAME` as its full path |
+| `-R`, `--full` | Do not truncate long values to the terminal's width (`NAME`, up to 32 characters, and `SMART` never are; a table that goes to a pipe or a file is whole anyway, unless `COLUMNS` is in the environment, as under `watch`), and show each `NAME` as its full path |
 | `-o`, `--output` | Columns to include (default: all with data) |
 | `-x`, `--exclude` | Columns to omit |
 | `--show_empty_columns` | Keep columns that are empty for every row in the table |
@@ -190,6 +190,9 @@ Also new:
 
 - The column `IUSE%`, last in `-j`'s rows (each is one longer) and in `-J`'s objects. Under `--check` it comes behind the columns that `-o` names, after `SMART`. The plain table shows it only when a filesystem is at `--max_use` or above. A pattern is matched against it, as against any column.
 - On Linux, a covered filesystem of any kind (another one is mounted over it, or over a folder above it) has `FSUSE%` `N/A` and no `SIZE`, as one on a disk has since 1.73. A btrfs, and with `-P` a network, memory or ZFS filesystem, showed, and was judged by, the use of the one on top, or read `ERROR`. statblk reads it from the mount list now, so it asks nothing at such a path (a dead server's share on top made the disk's row `TIMEOUT`), and `-B` takes a mount point that leads to the filesystem, where there is one.
+- On a terminal too narrow for the table, `NAME` (up to 32 characters) and `SMART` are no longer cut: on 80 columns every NVMe row was `nv..`, and `FAILED!` was `FAI..`. Such a table can be a little wider than the terminal.
+- A label, or another text, with a character that the encoding of stdout lacks is shown with it as `\xe9`. It ended the run in a traceback, exit 1 (Python 3.6 under cron on EL8).
+- A pattern that leaves no row says on a terminal's stderr that patterns are matched against the columns shown; a script sees no change.
 - The embedded multiCMD is now 1.86. It runs whenever the installed multiCMD is older than 1.86, missing, or fails to import. Nothing statblk shows changes.
 - Library: `lost_disks()` returns a dict, `{device: 'UNKNOWN' or 'DEGRADED'}`, where it was a set of the devices.
 

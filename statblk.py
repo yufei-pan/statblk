@@ -1762,16 +1762,23 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 	return output_list
 
 
-def printable(text):
+def printable(text, encoding='utf-8'):
 	r"""Escape non-printable characters (ESC, BEL, newline, bidi overrides...)
 	as \xNN / \uNNNN so labels, models and mount paths, which anyone with a
-	USB stick can set, can't drive the terminal or fake table rows.
+	USB stick can set, can't drive the terminal or fake table rows. And those
+	that encoding (stdout's) has no code for, which would end the run in a
+	traceback: any but ASCII's under cron with Python 3.6, whose locale is C.
 
 	>>> printable('pwned\x1b[2J')
 	'pwned\\x1b[2J'
 	>>> printable('/mnt/a b')
 	'/mnt/a b'
+	>>> printable('Donn\xe9es', 'ascii')
+	'Donn\\xe9es'
 	"""
+	return _escape_unprintable(text).encode(encoding, 'backslashreplace').decode(encoding)
+
+def _escape_unprintable(text):
 	if text.isprintable():
 		return text
 	escaped = []
@@ -1817,6 +1824,21 @@ def drop_low_iuse(rows, max_use):
 	if any(percent is not None and percent >= max_use for percent in percents):
 		return rows
 	return [row[:i] + row[i + 1:] for row in rows]
+
+# A kernel name of a disk has at most 31 characters (DISK_NAME_LEN), a /dev/mapper one up to 127 (Ceph's and thin pools' are long).
+UNCUT_NAME = 32
+
+def uncut_headings(rows):
+	"""rows with the headings NAME and SMART as wide as their longest cell, up to UNCUT_NAME: a table too wide for its terminal is
+	cut column by column, down to each one's heading, and without the disk's name and what is wrong with it a row says nothing (on
+	80 columns every NVMe row was `nv..`, and FAILED! was `FAI..`).
+
+	>>> uncut_headings([['NAME', 'SIZE', 'SMART'], ['nvme0n1p1', '1.00 TiB', 'FAILED!']])
+	[['NAME     ', 'SIZE', 'SMART  '], ['nvme0n1p1', '1.00 TiB', 'FAILED!']]
+	"""
+	header = [heading.ljust(min(UNCUT_NAME, max(len(row[i]) for row in rows))) if heading in ('NAME', 'SMART') else heading
+		for i, heading in enumerate(rows[0])]
+	return [header] + rows[1:]
 
 def _parse_percent(value):
 	"""FSUSE% or IUSE% cell to an int percent, or None for '', N/A, TIMEOUT or ERROR.
@@ -2093,10 +2115,12 @@ def main():
 				if args.output == "all" and not args.show_empty_columns:
 					results = drop_empty_columns(drop_low_iuse(results, args.max_use))
 				# JSON output is already escaped by json.dumps; the table is not.
-				safe_rows = [[printable(str(value)) for value in row] for row in results]
+				encoding = getattr(sys.stdout, 'encoding', None) or 'utf-8'
+				safe_rows = [[printable(str(value), encoding) for value in row] for row in results]
 				# cut to the width only of a terminal it is written to (multiCMD would take stdin's for a pipe), or where a
 				# program that shows it on one says so by COLUMNS (watch)
-				table = multiCMD.pretty_format_table(safe_rows,full=args.full or not (terminal or os.environ.get('COLUMNS')))
+				full = args.full or not (terminal or os.environ.get('COLUMNS'))
+				table = multiCMD.pretty_format_table(safe_rows if full or not safe_rows else uncut_headings(safe_rows),full=full)
 				if print_period > 0:
 					header = f"Every {print_period:g}s on {socket.gethostname()}: {time.strftime('%Y-%m-%d %H:%M:%S')}"
 					clear = '\033[H\033[J' if redraw else ''
@@ -2110,6 +2134,10 @@ def main():
 						print(cut_note(command, args.timeout, returncode), file=sys.stderr, flush=True)
 						if not renote:
 							told.add(command)  # once per run, unless the next redraw wipes it
+				# For a person who wonders at an empty table; a script's stderr stays as it was.
+				if patterns and print_period <= 0 and not args.check and len(results) == 1 and sys.stderr.isatty():
+					print("No row is left: a pattern is matched against the columns shown; -D matches it against the device's names.",
+						file=sys.stderr, flush=True)
 			if print_period <= 0:
 				break
 			time.sleep(print_period)

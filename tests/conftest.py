@@ -36,6 +36,12 @@ def _the_hosts_device_numbers_are_not_the_tests(request, monkeypatch):
     monkeypatch.setattr(statblk, "SYS_FS_BTRFS", "/nonexistent/sys/fs/btrfs", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _no_terminal_width_from_the_environment(monkeypatch):
+    """A COLUMNS in the environment of the test run would cut the tables (and widen their headings) that a test reads whole."""
+    monkeypatch.delenv("COLUMNS", raising=False)
+
+
 @pytest.fixture
 def clock(monkeypatch):
     """statblk's clock, as a FakeClock the test moves (see fakes.py): time() 1000.0 at the start, monotonic() 400.0."""
