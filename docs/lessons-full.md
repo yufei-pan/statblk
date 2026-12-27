@@ -109,7 +109,7 @@ entries go last, in the same commit as the change:
 - Lesson: a check of something made of several parts asks the thing itself how many it lacks; the list of its parts holds only those that are there.
 
 ## 2026-12-27 statblk 1.74: a check of what can run out counts everything that can
-- Changed: a column `IUSE%` (inodes used, as `df -i` counts them), last in the field list, so that `-j`'s positions stay. `--check` judges it with `--max_use` and exits 1; `-x IUSE%` turns it off, and so does `-x FSUSE%`, unless `-o` names it. The plain table shows it only when a filesystem is at `--max_use` or above. Blank where a filesystem has none to run out of or gives none (btrfs, FAT, exFAT, Ceph, GPFS, NTFS, zonefs; macOS), `N/A` where `FSUSE%` is and on a read-only filesystem.
+- Changed: a column `IUSE%` (inodes used, as `df -i` counts them), last in the field list, so that `-j`'s positions stay. `--check` judges it with `--max_use` and exits 1; `-x IUSE%` turns it off, and so does `-x FSUSE%`, unless `-o` names it. The plain table shows it only when a filesystem is at `--max_use` or above. Blank where a filesystem has none to run out of or gives none (btrfs, FAT, exFAT, Ceph, GPFS, the kernel's NTFS, zonefs; macOS), `N/A` where `FSUSE%` is and on a read-only filesystem.
 - Why we had to change: an ext4 whose inodes were used up refused every new file however much space it had free, and `--check` exited 0. The statvfs it had made already held the answer.
 - Original design was wrong because: "how full it is" was read as "how many of its blocks are used", the figure `df` shows without being asked for the other.
 - Lesson: list all that a thing can run out of, and judge each, before its check calls it healthy. A new judgement in an old check follows the switches that are there: who turned off the check of a filesystem's use gets no new one of it. And before it judges every host, read what each kind of filesystem puts in the field: some fill it with a figure that is always "used up" (run it on real hosts and in a container too: a container's read-only masks over `/proc/acpi` and the like are tmpfs of one inode, and no reading of sources had shown them).
@@ -122,12 +122,12 @@ entries go last, in the same commit as the change:
 
 ## 2026-12-27 statblk 1.74: a column's name is taken without its % too
 - Changed: `-o` and `-x` take `FSUSE%` and `IUSE%` also as `FSUSE` and `IUSE`, and README writes `-x IUSE` and `-x FSUSE`.
-- Why we had to change: cron cuts a command line at a bare `%` (crontab(5)), so `statblk --check -x FSUSE% || mail ...` runs as `statblk --check -x FSUSE`, an unknown name that `-x` drops without a word: the check stays on, and the mail part is not run.
+- Why we had to change: cron cuts a command line at a bare `%` (crontab(5)), so `statblk --check -x FSUSE% || mail ...` ran as `statblk --check -x FSUSE`, a name that 1.73 did not know and `-x` dropped without a word: the check stayed on, and the mail part was not run.
 - Original design was wrong because: a name that an option's value is written with held a character that the place such a line is kept, a crontab, reads for itself.
 - Lesson: an option's value needs no character that the place a script writes it reads for itself; where the name shown on screen has one, take it without too.
 
 ## 2026-12-27 statblk 1.74: a column cut until it says nothing is left out
-- Changed: where the default columns do not fit a terminal even cut to their headings, `UUID`, then `SERIAL`, then `MODEL` are left out of the table, as far as it takes. `-o`, `-R`, JSON and a table that is not cut to a width keep every column.
+- Changed: where the default columns do not fit a terminal even with `NAME` and `SMART` whole and the rest cut to their headings, `UUID`, then `SERIAL`, then `MODEL` are left out of the table, as far as it takes. `-o` with column names, `-R`, JSON and a table that is not cut to a width keep every column.
 - Why we had to change: with `NAME` and `SMART` whole (also new in 1.74), a table of NVMe disks was 82 columns wide on a terminal of 80, and every line wrapped; UUID, serial and model showed a few characters and `..` there.
 - Original design was wrong because: every column was cut alike and none was given up, so a column that said nothing still took its width from the ones that name the disk and what is wrong with it.
 - Lesson: where a table cannot fit, give up whole columns that no cut leaves readable, in an order decided beforehand, before anything that names the thing or says what is wrong with it.

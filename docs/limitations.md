@@ -105,4 +105,5 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
   as 1.73 (read in the code, not run).
 - Why: not built in 1.74: a volume of LVM's own RAID has no `md/degraded` in `/sys`, which is where statblk reads how many
   disks an md array lacks.
-- Revisit when: the next version.
+- Revisit when: the next version: first measure, on a real volume activated without one disk, what `/sys` shows of it
+  (`dmsetup status` needs root), then build the check on that.

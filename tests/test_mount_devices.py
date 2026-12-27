@@ -242,6 +242,9 @@ def test_covered_mounts_are_those_the_kernel_does_not_reach():
     # a unit that mounts the same thing again every hour, for a year
     pile = ["%d %d 0:9 / /a rw - tmpfs t rw\n" % (n, n - 1) for n in range(1, 8761)]
     assert statblk.covered_mounts(pile) == {str(n) for n in range(1, 8760)}
+    # below another mount of the same parent, two of them, not beside one whose name begins alike ("-" sorts before "/")
+    alike = ["%d 1 0:9 / %s rw - tmpfs t rw\n" % (n, point) for n, point in enumerate(["/a", "/a-b", "/a/b", "/ab", "/a-b/c", "/a/c"], 2)]
+    assert statblk.covered_mounts(alike) == {"4", "6", "7"}
 
 
 def test_a_mount_point_very_far_down_takes_no_time():

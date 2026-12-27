@@ -484,16 +484,17 @@ def test_a_narrow_terminal_shows_which_disk_it_is_and_what_is_wrong_with_it():
     assert lines[3].startswith("c" * 30 + "..|"), table  # a name longer than any kernel's gives way
 
 
-SIX_NVME = [["NAME", "FSTYPE", "SIZE", "FSUSE%", "MOUNTPOINT", "SMART", "LABEL", "UUID", "MODEL", "SERIAL", "DISCARD", "READ",
+# (two rows: a Mac's pty holds about 1.2 KB, and is read once the program has ended)
+TWO_NVME = [["NAME", "FSTYPE", "SIZE", "FSUSE%", "MOUNTPOINT", "SMART", "LABEL", "UUID", "MODEL", "SERIAL", "DISCARD", "READ",
              "WRITE"]] + [
     ["nvme%dn1p1" % n, "xfs", "3.49 TiB", "42%", "/srv/d" + str(n), "OK", "", "0d9a1e5c-3f6b-4d53-9a2e-7a0c1b2d3e4f",
-     "SAMSUNG MZQL23T8HCLS-00A07", "S64HNE0T500123", "Yes", "350 MiB/s", "120 MiB/s"] for n in range(6)]
+     "SAMSUNG MZQL23T8HCLS-00A07", "S64HNE0T500123", "Yes", "350 MiB/s", "120 MiB/s"] for n in range(2)]
 NAMED = "NAME,FSTYPE,SIZE,FSUSE%,MOUNTPOINT,SMART,UUID,MODEL,SERIAL,DISCARD,READ,WRITE"
 
 
-def _six_nvme(columns, argv, env=(), out="terminal", labelled=False):
-    """The header of six NVMe rows as main() prints them on a terminal of so many columns (or in a pipe), and each line."""
-    rows = [list(row) for row in SIX_NVME]
+def _two_nvme(columns, argv, env=(), out="terminal", labelled=False):
+    """The header of two NVMe rows as main() prints them on a terminal of so many columns (or in a pipe), and each line."""
+    rows = [list(row) for row in TWO_NVME]
     if labelled:  # with a label the table is 6 wider; without one that column is hidden, as it is empty
         for row in rows[1:]:
             row[6] = "data"
@@ -513,7 +514,7 @@ def _six_nvme(columns, argv, env=(), out="terminal", labelled=False):
     (40, False, ["UUID", "SERIAL", "MODEL"]),  # as far as it takes: it wraps still
 ], ids=["100", "82", "81", "80", "80 with labels", "69", "40"])
 def test_a_table_too_wide_for_its_terminal_leaves_out_what_would_say_nothing(columns, labelled, left_out):
-    header, lines = _six_nvme(columns, [], labelled=labelled)
+    header, lines = _two_nvme(columns, [], labelled=labelled)
     assert [name for name in ("UUID", "MODEL", "SERIAL") if name not in header] == sorted(left_out, key=["UUID", "MODEL", "SERIAL"].index)
     assert lines[2].startswith("nvme0n1p1") and "OK" in lines[2]
     if columns >= 69:
@@ -528,7 +529,7 @@ def test_a_table_too_wide_for_its_terminal_leaves_out_what_would_say_nothing(col
     ([], "pipe", {"COLUMNS": "80"}, ["UUID"]),  # cut as on a terminal (watch), and left out as there
 ], ids=["-R", "-o", "a pipe", "watch"])
 def test_a_column_is_left_out_only_where_the_table_is_cut_to_a_width(argv, out, env, left_out):
-    header, _lines = _six_nvme(80, argv, env=env, out=out)
+    header, _lines = _two_nvme(80, argv, env=env, out=out)
     assert [name for name in ("UUID", "MODEL", "SERIAL") if name not in header] == left_out
 
 
