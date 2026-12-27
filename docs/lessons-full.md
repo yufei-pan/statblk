@@ -137,3 +137,9 @@ entries go last, in the same commit as the change:
 - Why we had to change: joined with `|`, a `(?i)` in a second pattern was an error from Python 3.11 on (`statblk nvme '(?i)SDY2'`), and a group's number counted the groups of the patterns before it.
 - Original design was wrong because: it took what a user typed as separate words and made one expression of them, so one word's rules reached into the next.
 - Lesson: compile what a user typed apart, and combine the answers, not the expressions.
+
+## 2026-12-27 statblk 1.75: a fault is read where the kernel counts it, not where it used to show
+- Changed: on Linux an ext4 (ext2 and ext3 too, where the ext4 driver mounts them) whose `/sys/fs/ext4/<device>/errors_count` is above 0 reads `SMART` `FS ERRORS`, a new value, and `--check` exits 1. `lost_disks()` is as it was; `ext4_errors()` is new.
+- Why we had to change: an ext4 that answered every write with "Read-only file system" after an error passed: its use still reads and its disk's SMART can be `OK`.
+- Original design was wrong because: a filesystem was judged by how full it is, and by whether statvfs answers. The first plan for the cure was no better: it took the `ro` among the options of the mount's line, which CentOS 7's kernel shows and newer ones no longer do, and which a bind mount of a filesystem that was remounted read-only on purpose shows too.
+- Lesson: ask for the record that the kernel itself keeps of a fault (a count), not for a state that comes with it (read-only, an option in a line): the state has other causes, is not there where the filesystem goes on after the error, and changed its looks from one kernel to the next. A record that outlives the fault needs its end written beside it, or the check nags for ever: here a whole `e2fsck`.

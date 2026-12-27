@@ -403,6 +403,61 @@ def test_a_btrfs_mounted_without_one_of_its_devices_is_degraded(monkeypatch, cap
     assert ["sdb1", cell] in table
 
 
+def _ext4(monkeypatch, tmp_path, counts):
+    """/sys/fs/ext4 with a folder for each device of counts, which gives its errors_count."""
+    top = tmp_path / "sys" / "fs" / "ext4"
+    (top / "features").mkdir(parents=True)
+    for name, count in counts.items():
+        (top / name).mkdir()
+        (top / name / "errors_count").write_text("%d\n" % count)
+    monkeypatch.setattr(statblk, "SYS_FS_EXT4", str(top), raising=False)
+
+
+# What a kernel said of an ext4 after its disk answered a write with an error: its line of mountinfo, but for the names.
+EXT4_READ_ONLY = {
+    "kernel 3.10": "120 99 8:17 / /data rw,relatime shared:67 - ext4 /dev/sdb1 ro,seclabel,errors=remount-ro,data=ordered\n",
+    "kernel 6.1": "120 99 8:17 / /data rw,relatime shared:169 - ext4 /dev/sdb1 rw,errors=remount-ro\n",
+}
+EXT4_NUMBERS = (("8:1", "sda1"), ("8:17", "sdb1"))
+
+
+@pytest.mark.parametrize("argv", [[], ["-P"], ["-M"], ["-F"], ["-B"], ["-D", "sdb"], ["data"], ["-x", "FSUSE"]], ids=" ".join)
+@pytest.mark.parametrize("kernel", sorted(EXT4_READ_ONLY))
+def test_an_ext4_with_errors_is_a_problem(monkeypatch, capsys, tmp_path, kernel, argv):
+    # Up to 1.74 it exited 0: its use still reads, and its disk may be healthy.
+    run = _host(monkeypatch, tmp_path, ROOT + EXT4_READ_ONLY[kernel], numbers=EXT4_NUMBERS)
+    _ext4(monkeypatch, tmp_path, {"sda1": 0, "sdb1": 24})
+    assert _run(monkeypatch, capsys, ["--check", "-t", "2"] + argv, run) == (1, ["sdb1"], "T\n", "")
+    _code, [table], _out, _err = _run_tables(monkeypatch, capsys, ["-t", "2", "-o", "NAME,FSUSE%,MOUNTPOINT,SMART"], run)
+    assert table[1:] == [["sda", "", "", "OK"], ["sda1", "35%", "/", "OK"], ["sdb", "", "", "OK"], ["sdb1", "35%", "/data", "FS ERRORS"]]
+
+
+@pytest.mark.parametrize("lines", [
+    "120 99 8:17 / /data rw,relatime - ext4 /dev/sdb1 rw,errors=remount-ro\n",
+    "120 99 8:17 / /data ro,relatime - ext4 /dev/sdb1 ro\n",  # mounted read-only on purpose, or an image that nobody can write to
+    "120 99 8:17 / /data ro,relatime - ext4 /dev/sdb1 ro\n" "121 99 8:17 /a /srv rw,relatime - ext4 /dev/sdb1 ro\n",  # remounted so
+    "120 99 8:17 / /data ro,relatime - ext4 /dev/sdb1 rw\n",  # a read-only bind mount
+], ids=["written to", "read-only", "remounted read-only, and a bind mount", "a read-only bind mount"])
+def test_an_ext4_that_is_read_only_on_purpose_has_no_errors(monkeypatch, capsys, tmp_path, lines):
+    run = _host(monkeypatch, tmp_path, ROOT + lines, numbers=EXT4_NUMBERS)
+    _ext4(monkeypatch, tmp_path, {"sda1": 0, "sdb1": 0})
+    assert _run(monkeypatch, capsys, ["--check", "-t", "2"], run) == (0, [], "", "")
+
+
+@pytest.mark.parametrize("line, count, failing, argv, expected, cell", [
+    ("", {"sdb1": 1}, "/dev/none", [], (1, ["sdb1"], "T\n", ""), ["sdb1", "FS ERRORS"]),
+    (LOST["ext4"], {"sdzz1": 3}, "/dev/none", [], (1, ["sdzz1"], "T\n", ""), ["sdzz1", "FS ERRORS"]),
+    (EXT4_READ_ONLY["kernel 6.1"], {"sdb1": 1}, "/dev/sdb", [], (1, ["sdb", "sdb1"], "T\n", ""), ["sdb1", "FAILED!"]),
+    (EXT4_READ_ONLY["kernel 6.1"], {"sdb1": 1}, "/dev/none", ["-x", "SMART"], (0, [], "", ""), ["sdb1", "FS ERRORS"]),
+], ids=["mounted in another namespace alone", "its disk has left the system", "its disk fails", "-x SMART"])
+def test_an_ext4_with_errors_beside_other_faults(monkeypatch, capsys, tmp_path, line, count, failing, argv, expected, cell):
+    run = _host(monkeypatch, tmp_path, ROOT + line, numbers=EXT4_NUMBERS, failing=failing)
+    _ext4(monkeypatch, tmp_path, count)
+    assert _run(monkeypatch, capsys, ["--check", "-t", "2"] + argv, run) == expected
+    _code, [table], _out, _err = _run_tables(monkeypatch, capsys, ["-t", "2", "-o", "NAME,SMART"], run)
+    assert cell in table
+
+
 @pytest.mark.parametrize("degraded, missing_slave, expected", [
     ("0\n", False, (0, [], "", "")),
     ("1\n", False, (1, ["md0", "md0p1", "dm-0"], "T\n", "")),  # mdadm took the disk out as it left, or it failed and is in it still

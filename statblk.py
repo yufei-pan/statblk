@@ -334,6 +334,7 @@ IS_DARWIN = (sys.platform == "darwin")
 MOUNTINFO_PATH = '/proc/self/mountinfo'
 SYS_DEV_BLOCK = '/sys/dev/block'  # a link to its device for each block device, named by its number (major:minor)
 SYS_FS_BTRFS = '/sys/fs/btrfs'  # a folder for each mounted btrfs, with links to its devices
+SYS_FS_EXT4 = '/sys/fs/ext4'  # a folder for each mounted ext4, named as its device is
 _DEBUG_MODE = False
 LSBLK_PAIR_RE = re.compile(r'(\w+)="([^"]*)"')
 # Output columns that come (at least partly) from the lsblk call on Linux.
@@ -939,6 +940,17 @@ def lost_disks(mount_table, block_devices):
 					lost.setdefault(device, 'DEGRADED')
 	return lost
 
+def ext4_errors():
+	"""{device: 'FS ERRORS'} for each mounted ext4 (and ext2 and ext3, where the ext4 driver mounts them) in which the kernel has
+	found an error since its last e2fsck. The count is kept on the disk, so it outlives a reboot and a new mount, and a whole e2fsck
+	sets it to 0. Nothing else says it on every kernel: after an error an ext4 goes on, or takes no more writes (errors=remount-ro, a
+	journal that could not be written), and then its mount still says rw, its own options too on newer kernels."""
+	try:
+		names = os.listdir(SYS_FS_EXT4)
+	except OSError:
+		return {}  # no ext4 is mounted, or macOS
+	return {'/dev/' + name: 'FS ERRORS' for name in names if read_int(os.path.join(SYS_FS_EXT4, name, 'errors_count')) > 0}
+
 def _real_device(source):
 	"""A mount source under /dev with its symlinks resolved (/dev/mapper/vg-lv to /dev/dm-0); any other source as it
 	is: realpath would read the SMB share //server/share as the path /server/share.
@@ -1537,7 +1549,7 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 
 	A mounted filesystem whose disk has left the system (lost_disks) has its row too, with SMART UNKNOWN: its FSUSE% is
 	what the kernel remembers. A volume on such a disk reads UNKNOWN too, and a redundant array or a btrfs that runs without one of
-	its disks DEGRADED, where its own disk's SMART says nothing worse.
+	its disks DEGRADED, an ext4 that has errors FS ERRORS (ext4_errors), where its own disk's SMART says nothing worse.
 
 	smartctl starts only on the disks of the rows that survive the filters known before the starts: -M, a -D pattern, -v
 	with no pattern and, for an unmounted device, -A's idle and (on Linux, without show_zero_size_devices) a size of 0
@@ -1578,6 +1590,7 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 	# starts (its --timeout, or with no limit at -t 0), so none is left running when the refresh ends but a stuck one.
 	mount_table = parseMount(timeout, unanswered=unanswered)
 	lost = lost_disks(mount_table, block_devices)
+	lost.update(ext4_errors())
 	target_devices = set(block_devices).union(lost)
 	if pseudo:
 		target_devices.update(mount_table.keys())
@@ -1935,7 +1948,7 @@ def check_rows(rows, max_use):
 	"""Return (rows to report, exit status) for --check.
 
 	A problem (status 1) is SMART that isn't healthy or unknown (FAILED!,
-	vendor failure text, a hung smartctl, DEGRADED), FSUSE% or IUSE% at or above max_use, or a
+	vendor failure text, a hung smartctl, DEGRADED, FS ERRORS), FSUSE% or IUSE% at or above max_use, or a
 	mount that timed out. Otherwise SMART that couldn't be read, or a mount
 	whose use statvfs failed to read (FSUSE% ERROR), is reported (status 3),
 	since a blank result would hide that it wasn't checked.
@@ -2081,7 +2094,7 @@ def _main():
 	parser.add_argument('-t','--timeout', help=f"Set command timeout in seconds (default: {TIMEOUT_DEFAULT}, with --check {CHECK_TIMEOUT_DEFAULT}; 0: no limit, but a disk reads TIMEOUT while another smartctl of root's or yours has run on it over 60 s)", default=None, type=float)
 	parser.add_argument('-w','--watch', metavar='SECONDS', type=float, default=None,
 						help="Repeat output every SECONDS (watch mode). Equivalent to a trailing integer positional.")
-	parser.add_argument('--check', help="Health check: print the rows that need attention, and exit 1 if one has a problem (SMART failing or DEGRADED, FSUSE%% or IUSE%% >= --max_use, hung mount), else 3 if one could not be checked (SMART unreadable, FSUSE%% ERROR), if nothing could be (-x leaves out FSUSE%% and SMART, or the filters leave no row, or no block device is listed, or no row holds a value in a checked column: said on stderr), or if a command that can hide what is checked did not answer in full, or the mounts could not be read (named on stderr); when all is healthy, print nothing (-j: the header row, -J: []) and exit 0", action="store_true")
+	parser.add_argument('--check', help="Health check: print the rows that need attention, and exit 1 if one has a problem (SMART failing, DEGRADED or FS ERRORS, FSUSE%% or IUSE%% >= --max_use, hung mount), else 3 if one could not be checked (SMART unreadable, FSUSE%% ERROR), if nothing could be (-x leaves out FSUSE%% and SMART, or the filters leave no row, or no block device is listed, or no row holds a value in a checked column: said on stderr), or if a command that can hide what is checked did not answer in full, or the mounts could not be read (named on stderr); when all is healthy, print nothing (-j: the header row, -J: []) and exit 0", action="store_true")
 	parser.add_argument('--max_use', metavar='PCT', type=int, default=90, help="FSUSE%% or IUSE%% (inodes) at or above which --check reports a filesystem, and at which a table shows the IUSE%% column (default: 90)")
 	parser.add_argument('--sudo', help="Run smartctl as root with sudo, needed for SMART on many systems: one sudo -v a refresh; lsblk, diskutil and mount run as you. Where sudo cannot ask for a password (cron), run as root or as a user whose sudo rules are all NOPASSWD", action="store_true")
 	parser.add_argument('--show_zero_size_devices', help="Show devices with zero size", action="store_true")

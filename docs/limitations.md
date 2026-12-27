@@ -118,18 +118,6 @@ Approved known limitations and deferrals. Reviewers: read this first, and don't 
 - Revisit when: a kernel counts it in 64 bits.
 - Approved: chief's decision C1598, 2026-12-27, not the user's words. To undo, the user says: "blank the rate after 49 days".
 
-### An ext4 that the kernel made read-only can read healthy
-- Kind: deferred
-- What the operator sees: after an error on an ext4 mounted `errors=remount-ro` nothing can write it, and `statblk --check`
-  exits 0, as 1.73 (measured on CentOS 7, kernel 3.10, and Debian 12, kernel 6.1). An xfs that shut itself down reads
-  `ERROR`, exit 3.
-- Why: not built in 1.74: statblk does not judge a filesystem that turned read-only, nor read ext4's error count. The
-  mount stays `rw` in mountinfo; on 3.10 the filesystem's own options there turn `ro`, on 6.1 they stay `rw` too, while
-  `/sys/fs/ext4/<device>/errors_count` counts (24 in the measurement).
-- Revisit when: the next version, first: `errors_count` above 0, and, on older kernels, `ro` among the filesystem's
-  options behind a mount that is `rw`. A bind mount and a read-only image must not count; which column says it is to be
-  designed.
-
 ### An LVM RAID without a disk can read healthy
 - Kind: deferred
 - What the operator sees: an LVM RAID that was activated without one of its disks can leave `statblk --check` at exit 0,
