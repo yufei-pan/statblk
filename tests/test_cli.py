@@ -136,6 +136,16 @@ def test_ctrl_c_during_refresh_exits_130(monkeypatch):
     assert statblk.main() == 130
 
 
+def test_ctrl_c_before_the_first_refresh_exits_130(monkeypatch):
+    # Up to 1.73 a traceback, and on Python 3.6 exit 1.
+    def interrupted(self, *a, **k):
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(statblk.argparse.ArgumentParser, "parse_args", interrupted)
+    monkeypatch.setattr(statblk.sys, "argv", ["statblk", "--check"])
+    assert statblk.main() == 130
+
+
 def test_ctrl_c_during_sleep_exits_130(monkeypatch):
     _patch_main_basics(monkeypatch, lambda **k: [["NAME"]])
     monkeypatch.setattr(statblk.time, "sleep", lambda s: (_ for _ in ()).throw(KeyboardInterrupt()))

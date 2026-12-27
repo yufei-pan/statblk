@@ -195,6 +195,7 @@ Also new:
 - On a terminal too narrow for the table, `NAME` (up to 32 characters) and `SMART` are no longer cut: on 80 columns every NVMe row was `nv..`, and `FAILED!` was `FAI..`. Such a table can be a little wider than the terminal.
 - A label, or another text, with a character that the encoding of stdout lacks is shown with it as `\xe9`. It ended the run in a traceback, exit 1 (Python 3.6 under cron on EL8).
 - A pattern that leaves no row says on a terminal's stderr that patterns are matched against the columns shown; a script sees no change.
+- A Ctrl-C before the first refresh ends the run with `130`, not with a traceback (exit 1 on Python 3.6).
 - The embedded multiCMD is now 1.86. It runs whenever the installed multiCMD is older than 1.86, missing, or fails to import. Nothing statblk shows changes.
 - Library: `lost_disks()` returns a dict, `{device: 'UNKNOWN' or 'DEGRADED'}`, where it was a set of the devices.
 

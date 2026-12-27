@@ -1994,6 +1994,13 @@ def rows_to_objects(rows):
 
 
 def main():
+	"""The command: its exit status (None: 0)."""
+	try:
+		return _main()
+	except KeyboardInterrupt:
+		return 130
+
+def _main():
 	# Where the program that started statblk ignores SIGCHLD, so does statblk, and the kernel drops each command's exit status: all of
 	# them would count as ones that worked.
 	signal.signal(signal.SIGCHLD, signal.SIG_DFL)
@@ -2151,8 +2158,6 @@ def main():
 			# Devices named by filter patterns stay on screen even while idle.
 			if not args.filter_patterns:
 				args.active_only = True
-	except KeyboardInterrupt:
-		return 130
 	except BrokenPipeError:
 		# Reader went away (e.g. `statblk 1 | head`). Point stdout at devnull so the
 		# interpreter's exit-time flush doesn't raise a second BrokenPipeError.
