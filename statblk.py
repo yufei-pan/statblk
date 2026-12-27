@@ -594,12 +594,16 @@ _HUNG_STATVFS = {}
 # known to hang adds nothing). Network mounts add their round trip (not measured here).
 STATVFS_MIN_WAIT = 0.5
 
-def _statvfs(mountpoint):
-	"""os.statvfs, on macOS with its counts of blocks whole. macOS's statvfs(3) asks statfs(2), which counts in 64 bits, and keeps 32
-	of them (Apple's Libc, emulated/statvfs.c): a volume over 16 TiB at 4 KiB a block reads 16 TiB less. statfs is asked itself
-	here, as os.statvfs does from Python 3.13 on (gh-87804), and believed where it agrees in what statvfs keeps. Else statvfs's
-	answer stands (a Python without ctypes)."""
+def _statvfs(mountpoint, dev=None):
+	"""os.statvfs of the filesystem of device number dev (None: whichever is at mountpoint), on macOS with its counts of blocks whole.
+	macOS's statvfs(3) asks statfs(2), which counts in 64 bits, and keeps 32 of them (Apple's Libc, emulated/statvfs.c): a volume over
+	16 TiB at 4 KiB a block reads 16 TiB less. statfs is asked itself here, as os.statvfs does from Python 3.13 on (gh-87804), and
+	believed where it agrees in what statvfs keeps. Else statvfs's answer stands (a Python without ctypes)."""
 	st = os.statvfs(mountpoint)
+	# stat tells two things that statvfs does not: an XFS that shut itself down (statvfs answers from memory as before, stat fails with
+	# EIO: measured on kernels 3.10 and 6.1), and that this filesystem was unmounted since the mounts were read
+	if dev is not None and os.stat(mountpoint).st_dev != dev:
+		raise FileNotFoundError(f"another filesystem is at {mountpoint!r}")
 	if not IS_DARWIN:
 		return st
 	try:
@@ -620,7 +624,7 @@ def _statvfs(mountpoint):
 		debug_exc('statfs', e)
 	return st
 
-def _statvfs_with_timeout(mountpoint, timeout):
+def _statvfs_with_timeout(mountpoint, timeout, dev=None):
 	"""_statvfs that gives up after `timeout` seconds (dead NFS/CIFS server).
 
 	Returns None on timeout. The blocked thread can't be cancelled, so it is
@@ -643,7 +647,7 @@ def _statvfs_with_timeout(mountpoint, timeout):
 	done.acquire()
 	def run():
 		try:
-			result['st'] = _statvfs(mountpoint)
+			result['st'] = _statvfs(mountpoint, dev)
 		except Exception as e:
 			result['error'] = e
 		finally:
@@ -656,11 +660,12 @@ def _statvfs_with_timeout(mountpoint, timeout):
 		raise result['error']
 	return result['st']
 
-def get_statvfs_use_size(mountpoint, timeout=None, inodes=None):
+def get_statvfs_use_size(mountpoint, timeout=None, dev=None, inodes=None):
 	"""Return (total_bytes, used_bytes, avail_bytes) like GNU df, or None if
 	statvfs did not answer within `timeout` seconds (None = wait forever).
 	An error statvfs answers with (EIO, a dead FUSE mount, a directory this user cannot search) is raised: it is
-	no size of 0.
+	no size of 0. dev: the filesystem's device number, where it is known: FileNotFoundError where another one is at mountpoint, and an
+	XFS that shut itself down raises EIO only with it (_statvfs).
 
 	used = (f_blocks - f_bfree) * frsize  — actual allocated blocks, not counting
 	root-reserved space as used. avail = f_bavail * frsize (space non-root can use).
@@ -670,9 +675,9 @@ def get_statvfs_use_size(mountpoint, timeout=None, inodes=None):
 	as a signed number.
 	"""
 	if timeout is None:
-		st = _statvfs(mountpoint)
+		st = _statvfs(mountpoint, dev)
 	else:
-		st = _statvfs_with_timeout(mountpoint, timeout)
+		st = _statvfs_with_timeout(mountpoint, timeout, dev)
 		if st is None:
 			return None
 	block_size = st.f_frsize if st.f_frsize > 0 else st.f_bsize
@@ -876,7 +881,9 @@ def lost_disks(mount_table, block_devices):
 	it was not there at the start, mdadm's udev rule took it out as it left), until a new one is rebuilt; a btrfs of
 	mount_table that is mounted without one of its devices; and an LVM volume that was activated without one of its disks, as LVM does
 	by itself with a RAID: a device with nothing under it stands in the disk's place, `<volume>_rimage_1-missing_0_0`, or, once the
-	disk was taken out of the group (vgreduce --removemissing), `<volume>_rimage_1` itself, and `_rmeta_1` beside each.
+	disk was taken out of the group (vgreduce --removemissing), `<volume>_rimage_1` itself, and `_rmeta_1` beside each. One that nothing
+	lies on (`holders`) is no part of a volume: LVM can leave it there once the disk is back (from its source: it looks for the one to
+	remove by the group's and the volume's plain names, where the device's name has each hyphen of them twice).
 	A device that holds one of these through others reads as it does, DEGRADED first.
 	Empty where sysfs lists no device at all (a container without it): it was not asked, so it did not say that one is gone."""
 	if not block_devices:
@@ -893,12 +900,13 @@ def lost_disks(mount_table, block_devices):
 		slaves = os.path.join(sysfs, 'slaves')
 		try:
 			states = [state('/dev/' + name) if os.path.exists(os.path.join(slaves, name)) else 'UNKNOWN' for name in os.listdir(slaves)]
+			if (not states and re.search(r'(_r(image|meta)_\d+|-missing_\d+_\d+)$', read_text(os.path.join(sysfs, 'dm', 'name')) or '')
+					and os.listdir(os.path.join(sysfs, 'holders'))):
+				return 'DEGRADED'  # LVM's, for a disk that was not there
 		except OSError:
 			return ''  # macOS
 		if not states and (read_text(os.path.join(sysfs, 'dm', 'uuid')) or '').startswith('mpath-'):
 			return 'UNKNOWN'  # a multipath disk with no path left
-		if not states and re.search(r'(_r(image|meta)_\d+|-missing_\d+_\d+)$', read_text(os.path.join(sysfs, 'dm', 'name')) or ''):
-			return 'DEGRADED'  # LVM's, for a disk that was not there
 		return min(filter(None, states), default='')  # DEGRADED sorts first
 	lost.update((device, state(device)) for device in block_devices if state(device))
 	for devices, missing in btrfs_filesystems():
@@ -1518,7 +1526,7 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 
 	A mounted filesystem whose disk has left the system (lost_disks) has its row too, with SMART UNKNOWN: its FSUSE% is
 	what the kernel remembers. A volume on such a disk reads UNKNOWN too, and a redundant array or a btrfs that runs without one of
-	its disks DEGRADED, an ext4 that has errors FS ERRORS (ext4_errors), where its own disk's SMART says nothing worse.
+	its disks DEGRADED, else an ext4 that has errors FS ERRORS (ext4_errors), where its own disk's SMART says nothing worse.
 
 	smartctl starts only on the disks of the rows that survive the filters known before the starts: -M, a -D pattern, -v
 	with no pattern and, for an unmounted device, -A's idle and (on Linux, without show_zero_size_devices) a size of 0
@@ -1559,7 +1567,8 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 	# starts (its --timeout, or with no limit at -t 0), so none is left running when the refresh ends but a stuck one.
 	mount_table = parseMount(timeout, unanswered=unanswered)
 	lost = lost_disks(mount_table, block_devices)
-	lost.update(ext4_errors())
+	# DEGRADED stays: an ext4's error can be years old, and must not hide that the array under it has lost a disk since
+	lost.update((device, errors) for device, errors in ext4_errors().items() if lost.get(device) != 'DEGRADED')
 	target_devices = set(block_devices).union(lost)
 	if pseudo:
 		target_devices.update(mount_table.keys())
@@ -1725,14 +1734,15 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 				statvfs_wait = None if deadline is None else max(_remaining(deadline), STATVFS_MIN_WAIT)
 				inodes = []
 				usage, not_read = None, 'N/A'  # covered: out of reach, no use to judge, and no fault
+				dev = mount_entry.DEV if listed else None  # (GPFS's number is not a listed device's)
 				if not mount_entry.COVERED:
 					try:
-						usage = get_statvfs_use_size(mount_entry.MOUNTPOINT, timeout=statvfs_wait, inodes=inodes)
+						usage = get_statvfs_use_size(mount_entry.MOUNTPOINT, timeout=statvfs_wait, dev=dev, inodes=inodes)
 						not_read = 'TIMEOUT'  # statvfs gave no answer in time
 					except Exception as e:
 						debug_exc('statvfs', e)
-						# statvfs answered with an error; a disk's mount point that is not there was unmounted since the mounts were read
-						if mount_entry.DEV is None or not isinstance(e, FileNotFoundError):
+						# statvfs or stat answered with an error; a disk's filesystem that is not there was unmounted since the mounts were read
+						if dev is None or not isinstance(e, FileNotFoundError):
 							not_read = 'ERROR'
 				if usage is None:
 					if idle and not_read == 'N/A':

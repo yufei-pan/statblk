@@ -234,7 +234,7 @@ def test_mac_sudo_signs_in_once_for_smartctl_and_diskutil_and_mount_run_without_
     monkeypatch.setattr(statblk, "get_blocks", lambda: list(MACOS26_DEV))
     monkeypatch.setattr(statblk, "is_block_device", lambda p: p in MACOS26_DEV)
     monkeypatch.setattr(statblk, "get_statvfs_use_size", lambda mp, *a, **k: (1000, 350, 650))
-    code, rows, asked = _main(monkeypatch, capsys, ["-o", "NAME,SMART,MODEL"], log)
+    code, rows, asked = _main(monkeypatch, capsys, ["-t", "30", "-o", "NAME,SMART,MODEL"], log)  # (30: they share it)
     disks = [device for device in MACOS26_DEV if re.fullmatch(r"/dev/disk\d+", device)]  # disk0 to disk3
     assert len(_signs_ins(asked)) == 1, asked
     assert sorted(_ran(asked)) == sorted("smartctl " + disk for disk in disks)  # no diskutil, no mount

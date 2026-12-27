@@ -4,6 +4,7 @@ test_check_real's: sda1 is mounted at /, sdb is healthy too unless a case says s
 import errno
 import os
 import time
+import types
 
 import pytest
 
@@ -89,16 +90,47 @@ def test_nothing_is_lost_where_sysfs_lists_no_device(monkeypatch, capsys, tmp_pa
         3, [], "", "Nothing was checked: no block device is listed or shown.\n")
 
 
+def _numbers_and_use(monkeypatch, devices):
+    """Every mount 40% used; the st_dev of each path of devices, or the exception its stat raises (its statvfs too, where
+    nothing is there)."""
+    real_stat = os.stat
+
+    def stat(path, *a, **k):
+        if path not in devices:
+            return real_stat(path, *a, **k)
+        if isinstance(devices[path], Exception):
+            raise devices[path]
+        return types.SimpleNamespace(st_dev=devices[path])
+
+    def statvfs(path):
+        if isinstance(devices.get(path), FileNotFoundError):
+            raise devices[path]
+        return types.SimpleNamespace(f_frsize=4096, f_bsize=4096, f_blocks=1000, f_bfree=600, f_bavail=600, f_files=0, f_ffree=0)
+    monkeypatch.setattr(statblk.os, "statvfs", statvfs)
+    monkeypatch.setattr(statblk.os, "stat", stat)
+
+
+def test_a_mount_point_with_another_filesystem_is_named_in_quotes(tmp_path):
+    there = tmp_path / "there\x1b[2J"
+    there.mkdir()
+    number = os.stat(str(there)).st_dev
+    assert statblk.get_statvfs_use_size(str(there), dev=number)
+    with pytest.raises(FileNotFoundError, match=r"there\\x1b\[2J'$"):  # (it goes to --debug)
+        statblk.get_statvfs_use_size(str(there), dev=number + 1)
+
+
 @pytest.mark.parametrize("argv", [[], ["-P"]], ids=" ".join)
 def test_a_source_with_a_node_that_sysfs_does_not_list_is_not_a_lost_disk(monkeypatch, capsys, tmp_path, argv):
     # GPFS makes a block node of its own, whose number no device in sysfs has, nor need its files have it (st_dev).
     real_exists = os.path.exists
     monkeypatch.setattr(statblk.os.path, "exists", lambda p: p == "/dev/zz-gpfs" or real_exists(p))
     run = _host(monkeypatch, tmp_path, ROOT + "120 99 239:150 / /scratch rw - gpfs /dev/zz-gpfs rw\n")
+    _numbers_and_use(monkeypatch, {"/": os.makedev(8, 1), "/scratch": os.makedev(0, 50)})
     argv = ["-t", "2"] + argv
-    assert _run(monkeypatch, capsys, ["--check"] + argv, run) == (0, [], "", "")
-    _code, [table], _out, _err = _run_tables(monkeypatch, capsys, argv + ["-o", "NAME,FSUSE%"], run)
-    assert (["zz-gpfs", "35%"] in table) is ("-P" in argv)
+    use = statblk.get_statvfs_use_size
+    assert _run(monkeypatch, capsys, ["--check"] + argv, run, usage=use) == (0, [], "", "")
+    _code, [table], _out, _err = _run_tables(monkeypatch, capsys, argv + ["-o", "NAME,FSUSE%"], run, usage=use)
+    assert (["zz-gpfs", "40%"] in table) is ("-P" in argv)
 
 
 @pytest.mark.parametrize("source", ["/dev/root", "/dev/mapper/zz-root", "/dev/sdb1"])
@@ -161,23 +193,26 @@ def test_a_volume_on_a_disk_that_has_left_the_system_is_unknown(monkeypatch, cap
 SDB1 = "120 99 8:17 / /data rw,relatime - ext4 /dev/sdb1 rw\n"
 
 
-@pytest.mark.parametrize("lines, error, cell, expected", [
-    (SDB1, None, "40%", (0, [], "", "")),
-    (SDB1 + "130 120 0:41 / /data rw - nfs4 server:/export rw\n", None, "N/A", (0, [], "", "")),
-    (SDB1, FileNotFoundError(errno.ENOENT, "No such file or directory"), "N/A", (0, [], "", "")),  # since the mounts were read
-    (SDB1.replace("8:17", "0:41").replace("ext4", "btrfs"), FileNotFoundError(errno.ENOENT, "No such file or directory"), "ERROR",
-     (3, ["sdb1"], "T\n", "")),  # no number of a disk's says that it is one: a FUSE mount answers what it likes
-    (SDB1, OSError(errno.EIO, "Input/output error"), "ERROR", (3, ["sdb1"], "T\n", "")),  # an xfs that shut itself down
-], ids=["its own", "covered", "unmounted", "nothing there", "statvfs fails"])
-def test_a_mount_that_its_path_does_not_lead_to_is_not_judged(monkeypatch, capsys, tmp_path, lines, error, cell, expected):
+ON_BTRFS = SDB1.replace("8:17", "0:41").replace("ext4", "btrfs")
+GONE = FileNotFoundError(errno.ENOENT, "No such file or directory")
+
+
+@pytest.mark.parametrize("lines, at_the_path, cell, expected", [
+    (SDB1, os.makedev(8, 17), "40%", (0, [], "", "")),
+    (ON_BTRFS, os.makedev(0, 42), "40%", (0, [], "", "")),  # a btrfs has numbers of its own: none to go by
+    (SDB1 + "130 120 0:41 / /data rw - nfs4 server:/export rw\n", os.makedev(0, 41), "N/A", (0, [], "", "")),
+    (SDB1, os.makedev(8, 1), "N/A", (0, [], "", "")),  # since the mounts were read: the path is the root filesystem's
+    (SDB1, GONE, "N/A", (0, [], "", "")),
+    (ON_BTRFS, GONE, "ERROR", (3, ["sdb1"], "T\n", "")),  # no number of a disk's says that it is one: a FUSE mount answers what it likes
+    # an xfs that shut itself down: statvfs answers as before, stat does not (measured on kernels 3.10 and 6.1)
+    (SDB1.replace("ext4", "xfs"), OSError(errno.EIO, "Input/output error"), "ERROR", (3, ["sdb1"], "T\n", "")),
+], ids=["its own", "its own, btrfs", "covered", "unmounted", "unmounted, its folder gone", "nothing there", "stat fails"])
+def test_a_mount_that_its_path_does_not_lead_to_is_not_judged(monkeypatch, capsys, tmp_path, lines, at_the_path, cell, expected):
     # statvfs goes by the path: up to 1.72 a covered mount's row showed, and was judged by, the use of the one over it.
     # Nothing on the host is ill then, so --check stays 0; the disk's SMART is judged as before.
     run = _host(monkeypatch, tmp_path, ROOT + lines, numbers=(("8:1", "sda1"), ("8:17", "sdb1")))
-
-    def use(path, **k):
-        if path == "/data" and error:
-            raise error
-        return 4096000, 1638400, 2457600
+    _numbers_and_use(monkeypatch, {"/": os.makedev(8, 1), "/data": at_the_path})
+    use = statblk.get_statvfs_use_size
     assert _run(monkeypatch, capsys, ["--check", "-t", "2"], run, usage=use) == expected
     _code, [table], _out, _err = _run_tables(monkeypatch, capsys, ["-o", "NAME,SIZE,FSUSE%", "-t", "2", "-b"], run, usage=use)
     assert ["sda1", str(4096 * 1000), "40%"] in table
@@ -440,6 +475,14 @@ def test_an_ext4_with_errors_beside_other_faults(monkeypatch, capsys, tmp_path, 
     assert cell in table
 
 
+def test_an_old_error_of_an_ext4_does_not_hide_that_its_array_is_degraded(monkeypatch, capsys, tmp_path):
+    run = _host(monkeypatch, tmp_path, ROOT + EXT4_READ_ONLY["kernel 6.1"], numbers=EXT4_NUMBERS)
+    _ext4(monkeypatch, tmp_path, {"sdb1": 1})
+    monkeypatch.setattr(statblk, "lost_disks", lambda *a: {"/dev/sdb1": "DEGRADED"})  # (sdb1 stands for the array)
+    code, [table], _out, _err = _run_tables(monkeypatch, capsys, ["--check", "-t", "2", "-o", "NAME,SMART", "-x", "FSUSE"], run)
+    assert (code, table[1:]) == (1, [["sdb1", "DEGRADED"]])
+
+
 @pytest.mark.parametrize("degraded, missing_slave, expected", [
     ("0\n", False, (0, [], "", "")),
     ("1\n", False, (1, ["md0", "md0p1", "dm-0"], "T\n", "")),  # mdadm took the disk out as it left, or it failed and is in it still
@@ -486,8 +529,9 @@ RAID1 = {"vg-one": ["vg-one_rmeta_0", "vg-one_rimage_0", "vg-one_rmeta_1", "vg-o
     ({"vg-one_rmeta_1": [], "vg-one_rimage_1": []}, ["vg-one", "vg-one_rimage_1", "vg-one_rmeta_1"]),
     ({"vg-line": ["sda1", "vg-line-missing_0_1"], "vg-line-missing_0_1": []}, ["vg-line", "vg-line-missing_0_1"]),
     ({"vg-x--missing_0_0": ["sda1"], "vg-snap": ["vg-snap_vorigin", "sda1"], "vg-snap_vorigin": []}, []),
+    ({"vg-one_rmeta_1-missing_0_0": [], "vg-one_rimage_1-missing_0_0": []}, []),
 ], ids=["whole", "activated without a disk", "the disk was taken out of the group", "not redundant, activated partial",
-        "volumes that are called alike, or lie on a zero device"])
+        "volumes that are called alike, or lie on a zero device", "the disk is back, and what stood in its place still there"])
 def test_an_lvm_volume_that_was_activated_without_a_disk_is_degraded(monkeypatch, tmp_path, changed, degraded):
     # LVM activates a RAID so by itself (activation_mode = "degraded"), and up to 1.74 nothing said that it lacks a disk.
     volumes = dict(RAID1, **changed)
@@ -495,12 +539,16 @@ def test_an_lvm_volume_that_was_activated_without_a_disk_is_degraded(monkeypatch
     devices = tmp_path / "sys" / "class" / "block"
     for name in ("sda1", "sdb1"):
         (devices / name).mkdir(parents=True)
-    for name, below in volumes.items():
-        for folder in ("slaves", "dm"):
+    for name in volumes:
+        for folder in ("slaves", "holders", "dm"):
             (devices / numbers[name] / folder).mkdir(parents=True)
         (devices / numbers[name] / "dm" / "name").write_text(name + "\n")
-        for device in (numbers.get(under, under) for under in below):
+    for name, below in volumes.items():
+        for under in below:
+            device = numbers.get(under, under)
             (devices / numbers[name] / "slaves" / device).symlink_to(str(devices / device))
+            if under in numbers:
+                (devices / device / "holders" / numbers[name]).symlink_to(str(devices / numbers[name]))
     monkeypatch.setattr(statblk, "get_partition_parent_name", lambda p: p)
     redirect_sys_class_block(tmp_path, monkeypatch)
     assert statblk.lost_disks({}, ["/dev/" + number for number in numbers.values()]) == {

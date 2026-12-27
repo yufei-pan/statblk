@@ -188,7 +188,7 @@ Run `--check` once by hand after the upgrade, before cron does: what it finds ma
 
 Also new:
 
-- Library: `get_statvfs_use_size()` has no `dev` any more, and `CoveredMount` and `macos_use_size()` are gone; `ext4_errors()` is new.
+- Library: `get_statvfs_use_size()` has no `whole` any more (it always counts in full), and raises `FileNotFoundError` where it raised `CoveredMount`, which is gone, as are `macos_use_size()`, `macos_whole_counts()` and `SPACE` in what `get_macos_diskutil_info()` returns; `ext4_errors()` is new.
 
 ## Upgrading to 1.74 from 1.73
 
