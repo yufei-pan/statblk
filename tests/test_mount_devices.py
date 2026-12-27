@@ -202,7 +202,7 @@ def test_a_mount_that_another_one_covers_is_not_judged_by_the_others_use(monkeyp
 
 
 # Real but for the paths: what a kernel 7.0 listed after these mounts, one after the other, and which of them it reached by their
-# mount points (the mnt_id of an open of each): 7 of the 11. 40 random stacks beside it agreed too, 84,000 mounts in all.
+# mount points (the mnt_id of an open of each): 6 of the 11. 40 random stacks beside it agreed too, 84,000 mounts in all.
 STACKED = """\
 6262 6261 0:183 / / rw,relatime - overlay overlay rw
 6641 6262 0:215 / /w/data rw,relatime - tmpfs disk1 rw,uid=65534,gid=65534,inode64
