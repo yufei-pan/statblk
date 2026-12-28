@@ -32,8 +32,9 @@ def _stand_ins(monkeypatch, tmp_path, sign_in="", smartctl=""):
     bin_dir.mkdir()
     log = tmp_path / "sudo.log"
     log.write_text("")
-    # with no terminal multiCMD runs `sudo -v`, then `sudo CMD`; on one, `sudo -v` (or `sudo -n -v`), then `sudo -n CMD`
-    sudo = _script(bin_dir / "sudo", f'echo "$*" >> {log}\n[ "$1" = -n ] && shift\n'
+    # with no terminal multiCMD runs `sudo -v`, then `sudo CMD`; on one, `sudo -v` (or `sudo -n -v`), then `sudo -n CMD`; and
+    # once `sudo -V`, which signs nobody in and is not logged here
+    sudo = _script(bin_dir / "sudo", f'[ "$1" = -V ] && exec echo Sudo version 1.9.17p2\necho "$*" >> {log}\n[ "$1" = -n ] && shift\n'
                                      f'if [ "$1" = -v ]; then {sign_in}\nexit 0; fi\nexec "$@"\n')
     smartctl_path = _script(bin_dir / "smartctl", f'disk=$4\n{smartctl}\n'
                                                   'echo "SMART overall-health self-assessment test result: PASSED"\n')
@@ -282,7 +283,7 @@ def test_stop_late_smartctl_stops_a_start_that_waits_and_leaves_a_running_one(tm
 # disks no host has, with this process's id in the name, so that no smartctl of another process (cron, another run of this
 # test on the host) is on them: the check for a stuck smartctl looks at every process
 STUCK_DISKS = ["/dev/statblktest%d-%s" % (os.getpid(), name) for name in "abc"]
-FORKING_SUDO = ('echo "sudo $$ $*" >> {log}\n[ "$1" = -n ] && shift\n[ "$1" = -v ] && exit 0\nsleep {delay}\n"$@" &\n'
+FORKING_SUDO = ('[ "$1" = -V ] && exit 0\necho "sudo $$ $*" >> {log}\n[ "$1" = -n ] && shift\n[ "$1" = -v ] && exit 0\nsleep {delay}\n"$@" &\n'
                 'wait $!\n')
 
 

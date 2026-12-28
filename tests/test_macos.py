@@ -76,7 +76,7 @@ def test_get_macos_diskutil_info_reads_every_section(monkeypatch):
     assert all(d["SIZE_BYTES"] for d in info.values())
     assert sum(d["FSTYPE"] == "apfs" for d in info.values()) == 13  # Type (Bundle), the word mount prints
     assert info["/dev/disk0"] == {"SIZE_BYTES": 500277792768, "READ_ONLY": False, "FSTYPE": "", "UUID": "",
-                                  "LABEL": "", "MODEL": "APPLE SSD AP0512Z", "SERIAL": "", "DISCARD": "Yes"}
+                                  "LABEL": "", "MODEL": "APPLE SSD AP0512Z", "SERIAL": "", "DISCARD": "Yes", "IMAGE": False}
     # the snapshot at / says "Media Read-Only: Yes", but its container is written to
     assert [device for device in info if info[device]["READ_ONLY"]] == []
     assert info["/dev/disk3s5"]["LABEL"] == "Volume 8"
@@ -295,10 +295,10 @@ def test_get_drives_info_records_diskutil_and_mount(monkeypatch, returncode, exp
     assert [r[0] for r in rows[1:]] == ["disk3", "disk3s1"]  # disk3, unmounted, has its diskutil size
 
 
-def test_mount_runs_before_the_smartctl_starts_and_diskutil_after_them(monkeypatch):
+def test_mount_and_diskutil_run_before_the_smartctl_starts(monkeypatch):
     # -M needs to know what is mounted before any smartctl starts (a disk none of whose rows is shown gets none), so
-    # macOS's mount runs first, then the smartctl commands, then diskutil once the deadline is set after them (1.71:
-    # smartctl, diskutil, mount). With -M only the disks with a mounted volume get a smartctl: disk0 and disk2 have none.
+    # macOS's mount runs first. diskutil is done too by then: beside it, up to 1.75, a smartctl could not open its disk now
+    # and then. With -M only the disks with a mounted volume get a smartctl: disk0 and disk2 have none.
     _darwin_machine(monkeypatch)
     monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
     commands = []
@@ -310,7 +310,7 @@ def test_mount_runs_before_the_smartctl_starts_and_diskutil_after_them(monkeypat
         return FakeCmdResult(*((MACOS26_MOUNT, 0) if command == MOUNT else (MACOS26_DISKUTIL, 0)))
     monkeypatch.setattr(statblk.multiCMD, "run_command", run_command)
     rows = statblk.get_drives_info(output="NAME,SIZE,SMART", mounted_only=True, timeout=2)
-    assert [command.split()[0].rsplit("/", 1)[1] for command in commands] == ["mount", "smartctl", "smartctl", "diskutil"]
+    assert [command.split()[0].rsplit("/", 1)[1] for command in commands] == ["mount", "diskutil", "smartctl", "smartctl"]
     assert sorted(command.rsplit(" ", 1)[1] for command in commands if "smartctl" in command) == ["/dev/disk1", "/dev/disk3"]
     assert {row[2] for row in rows[1:]} == {"OK"}
 
@@ -498,3 +498,58 @@ def test_a_disk_image_nobody_can_write_to_has_no_use_to_judge(monkeypatch, line,
     monkeypatch.setattr(statblk.multiCMD, "set_sudo", lambda x: None)
     monkeypatch.setattr(statblk.sys, "argv", ["statblk", "--check", "-x", "SMART"])
     assert statblk.main() == code
+
+
+# A mounted .dmg: diskutil's Protocol for it is "Disk Image". It has no SMART, as a loop device on Linux has none. Up to 1.75 it read
+# UNKNOWN wherever smartctl was installed, and --check ended 3 for as long as one was mounted
+@pytest.mark.parametrize("protocol, smart, code", [("Disk Image", "", None), ("USB", "UNKNOWN", 3)], ids=["a disk image", "a stick"])
+def test_a_disk_image_has_no_smart_to_read(monkeypatch, protocol, smart, code):
+    diskutil = [line for node in ("/dev/disk6", "/dev/disk6s1")
+                for line in ("   Device Node:               " + node, "   Protocol:                  " + protocol)]
+    _darwin_machine(monkeypatch, dev=["/dev/disk6", "/dev/disk6s1"],
+                    mount=(["/dev/disk6s1 on /Volumes/Tool (hfs, local, nodev, nosuid, noowners)"], 0), diskutil=(diskutil, 0))
+    monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
+    answer = statblk.multiCMD.run_command
+    monkeypatch.setattr(statblk.multiCMD, "run_command", lambda command, **k:
+                        FakeCmdResult(["Unable to detect device type"], 1) if "smartctl" in command else answer(command, **k))
+    assert ["disk6s1", smart] in statblk.get_drives_info(output="NAME,SMART", timeout=2)
+    monkeypatch.setattr(statblk.multiCMD, "pretty_format_table", lambda rows, **k: "T")
+    monkeypatch.setattr(statblk.multiCMD, "set_sudo", lambda x: None)
+    monkeypatch.setattr(statblk.sys, "argv", ["statblk", "--check"])
+    assert statblk.main() == code
+
+
+# diskutil tells an image before the first smartctl starts, so an image gets none, and its cell is blank whatever the disk beside it reads
+@pytest.mark.parametrize("task, smart", [
+    (lambda: FakeCmdResult(["SMART overall-health self-assessment test result: PASSED"]), "OK"),
+    (lambda: FakeCmdResult(alive=True, start_time=0), "TIMEOUT"),
+    (lambda: None, "TIMEOUT"),
+    (None, "NO SMARTCTL"),
+], ids=["an answer", "one that hangs", "a stuck one of an earlier refresh", "no smartctl"])
+def test_an_image_gets_no_smartctl_and_its_cell_is_blank(monkeypatch, task, smart):
+    diskutil = [line for node, protocol in (("/dev/disk6", "Disk Image"), ("/dev/disk7", "USB"))
+                for line in ("   Device Node:               " + node, "   Protocol:                  " + protocol)]
+    _darwin_machine(monkeypatch, dev=["/dev/disk6", "/dev/disk7"], mount=([], 0), diskutil=(diskutil, 0))
+    asked = []
+    if task:
+        monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
+        monkeypatch.setattr(statblk, "start_smartctl_on", lambda disks, timeout: asked.extend(disks) or {disk: task() for disk in asked})
+    assert statblk.get_drives_info(output="NAME,SMART", timeout=2)[1:] == [["disk6", ""], ["disk7", smart]]
+    assert asked == (["/dev/disk7"] if task else [])
+
+
+def test_a_disk_that_leaves_while_diskutil_runs_still_gets_its_smartctl(monkeypatch):
+    # diskutil takes a second or more: a USB disk that drops off meanwhile must not read a blank SMART, which --check passes
+    _darwin_machine(monkeypatch, dev=["/dev/disk7"], mount=([], 0))
+    monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
+    here = ["/dev/disk7"]
+    monkeypatch.setattr(statblk, "is_block_device", lambda path: path in here)
+
+    def run_command(command, **kwargs):
+        if command != MOUNT:
+            del here[:]  # it left while diskutil ran
+        return FakeCmdResult([], 0)
+    monkeypatch.setattr(statblk.multiCMD, "run_command", run_command)
+    monkeypatch.setattr(statblk, "start_smartctl_on",
+                        lambda disks, timeout: {disk: FakeCmdResult(["Smartctl open device: failed"], 2) for disk in disks})
+    assert statblk.get_drives_info(output="NAME,SMART", timeout=2)[1:] == [["disk7", "UNKNOWN"]]
