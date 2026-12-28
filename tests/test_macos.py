@@ -536,3 +536,20 @@ def test_an_image_gets_no_smartctl_and_its_cell_is_blank(monkeypatch, task, smar
         monkeypatch.setattr(statblk, "start_smartctl_on", lambda disks, timeout: asked.extend(disks) or {disk: task() for disk in asked})
     assert statblk.get_drives_info(output="NAME,SMART", timeout=2)[1:] == [["disk6", ""], ["disk7", smart]]
     assert asked == (["/dev/disk7"] if task else [])
+
+
+def test_a_disk_that_leaves_while_diskutil_runs_still_gets_its_smartctl(monkeypatch):
+    # diskutil takes a second or more: a USB disk that drops off meanwhile must not read a blank SMART, which --check passes
+    _darwin_machine(monkeypatch, dev=["/dev/disk7"], mount=([], 0))
+    monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
+    here = ["/dev/disk7"]
+    monkeypatch.setattr(statblk, "is_block_device", lambda path: path in here)
+
+    def run_command(command, **kwargs):
+        if command != MOUNT:
+            del here[:]  # it left while diskutil ran
+        return FakeCmdResult([], 0)
+    monkeypatch.setattr(statblk.multiCMD, "run_command", run_command)
+    monkeypatch.setattr(statblk, "start_smartctl_on",
+                        lambda disks, timeout: {disk: FakeCmdResult(["Smartctl open device: failed"], 2) for disk in disks})
+    assert statblk.get_drives_info(output="NAME,SMART", timeout=2)[1:] == [["disk7", "UNKNOWN"]]

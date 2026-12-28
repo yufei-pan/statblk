@@ -1609,18 +1609,19 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 				for device in target_devices if not mount_table.get(device)}
 		target_devices = [device for device in target_devices if not hidden_before_smart(
 			bool(mount_table.get(device)), rates.get(device), sizes.get(device), active_only, show_zero_size_devices)]
+	# whose SMART each row shows, decided once for the starts and for the rows, so a smartctl that starts is read by a row
+	# even if its device is gone by then. Before macOS's diskutil, which takes a second or more: a disk that leaves meanwhile
+	# must read UNKNOWN, not blank.
+	smart_disks = {}
+	if 'SMART' in output_fields_set:
+		smart_disks = {device: smart_disk(device, block_devices) for device in target_devices}
 	# diskutil answers before the first smartctl starts: as it begins it holds the disks for a moment, and a smartctl that comes then cannot
 	# open its disk (12 of 150 runs with an SSD that is well read UNKNOWN, none in this order; macOS 26, 2026-12-28)
 	macos_info = {}
 	if IS_DARWIN and {'SIZE','FSUSE%','FSTYPE','UUID','LABEL','MODEL','SERIAL','DISCARD','SMART'}.intersection(collect_fields):
 		macos_info = get_macos_diskutil_info(timeout=timeout, unanswered=unanswered)
-	# whose SMART each row shows, decided once for the starts and for the rows, so a smartctl that starts is read by a row
-	# even if its device is gone by then
-	smart_disks = {}
-	if 'SMART' in output_fields_set:
-		smart_disks = {device: smart_disk(device, block_devices) for device in target_devices}
-		# a mounted disk image (.dmg) has none to read
-		smart_disks = {device: disk for device, disk in smart_disks.items() if not macos_info.get(disk, {}).get('IMAGE')}
+	# a mounted disk image (.dmg) has none to read
+	smart_disks = {device: disk for device, disk in smart_disks.items() if not macos_info.get(disk, {}).get('IMAGE')}
 	smart_infos = start_smartctl_on(smart_disks.values(), timeout) if smart_disks and SMARTCTL_PATH else {}
 	smart_status = {}
 	# One deadline for the whole refresh: a smartctl stuck in D-state on a dying
