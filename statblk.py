@@ -352,7 +352,7 @@ NOT_FOUND_RETURNCODE = 127
 NOT_FOUND_HINT = {'lsblk': ' (it comes with util-linux)'}
 # What is missing when one of the commands statblk reads did not answer in full (see cut_note).
 CUT_WHAT = {
-	'diskutil': "an unmounted device may have no SIZE or FSTYPE, and UUID, LABEL, MODEL, SERIAL and DISCARD may be blank or N/A, and a disk image's SMART reads UNKNOWN",
+	'diskutil': "an unmounted device may have no SIZE or FSTYPE, and UUID, LABEL, MODEL, SERIAL and DISCARD may be blank or N/A, and a disk image's SMART may read UNKNOWN",
 	'mount': "mounted filesystems may be missing, or listed with no MOUNTPOINT or FSUSE%",
 	'lsblk': LSBLK_LACKS,
 }

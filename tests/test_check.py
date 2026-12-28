@@ -208,7 +208,7 @@ MOUNT_CUT_LINE = ("mount was stopped by -t 0.5 before it finished: mounted files
                   "with no MOUNTPOINT or FSUSE%. A larger -t gives it longer.\n")
 DISKUTIL_CUT_LINE = ("diskutil was stopped by -t 0.5 before it finished: an unmounted device may have no SIZE or "
                      "FSTYPE, and UUID, LABEL, MODEL, SERIAL and DISCARD may be blank or N/A, and a disk image's SMART "
-                     "reads UNKNOWN. A larger -t gives it longer.\n")
+                     "may read UNKNOWN. A larger -t gives it longer.\n")
 
 
 def test_check_with_mount_cut_still_reports_a_problem(monkeypatch, capsys):

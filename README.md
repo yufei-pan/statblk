@@ -178,7 +178,7 @@ Uses `diskutil` and `mount`, found in `/usr/sbin` and `/sbin` too when `PATH` la
 ## Upgrading to 1.76 from 1.75
 
 - **On macOS** a mounted disk image (`.dmg`) has a blank `SMART`, as it has none to read. With `smartctl` installed it read `UNKNOWN`, and `--check` exited 3 while one was mounted. `diskutil`, which tells an image from a disk, now runs for `SMART` alone too.
-- The embedded multiCMD is now 1.87. It runs whenever the installed multiCMD is older than 1.87, missing, or fails to import. With `--sudo`, on Linux with Python 3.11 or newer, a hung `smartctl` that `-t` or a Ctrl-C stops ends now where sudo may send the signal; it ran on as root on CentOS 7. sudo's log has a few more lines for it (`sudo -n timeout 9 /bin/kill ...`).
+- The embedded multiCMD is now 1.87. It runs whenever the installed multiCMD is older than 1.87, missing, or fails to import. With `--sudo`, on Linux with Python 3.11 or newer, a hung `smartctl` that `-t` or a Ctrl-C stops ends now where sudo may send the signal; it ran on as root on CentOS 7. sudo's log has a few more lines for it (`sudo -n timeout 9 /bin/kill ...`). One that hangs in the kernel on a dying disk still cannot be ended.
 
 ## Upgrading to 1.75 from 1.74
 

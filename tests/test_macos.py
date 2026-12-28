@@ -517,3 +517,24 @@ def test_a_disk_image_has_no_smart_to_read(monkeypatch, protocol, smart, code):
     monkeypatch.setattr(statblk.multiCMD, "set_sudo", lambda x: None)
     monkeypatch.setattr(statblk.sys, "argv", ["statblk", "--check"])
     assert statblk.main() == code
+
+
+# diskutil tells an image only after the smartctl starts, so a row waits for an image's as for any disk's (one never waited for would run on
+# beside the next refresh's); then its cell is blank whatever came of it, and only an image's is
+@pytest.mark.parametrize("task, smart", [
+    (lambda: FakeCmdResult(["SMART overall-health self-assessment test result: PASSED"]), "OK"),
+    (lambda: FakeCmdResult(alive=True, start_time=0), "TIMEOUT"),
+    (lambda: None, "TIMEOUT"),
+    (None, "NO SMARTCTL"),
+], ids=["an answer", "one that hangs", "a stuck one of an earlier refresh", "no smartctl"])
+def test_an_images_smartctl_is_waited_for_and_its_cell_is_blank(monkeypatch, task, smart):
+    diskutil = [line for node, protocol in (("/dev/disk6", "Disk Image"), ("/dev/disk7", "USB"))
+                for line in ("   Device Node:               " + node, "   Protocol:                  " + protocol)]
+    _darwin_machine(monkeypatch, dev=["/dev/disk6", "/dev/disk7"], mount=([], 0), diskutil=(diskutil, 0))
+    tasks = {}
+    if task:
+        tasks = {disk: task() for disk in ("/dev/disk6", "/dev/disk7")}
+        monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
+        monkeypatch.setattr(statblk, "start_smartctl_on", lambda disks, timeout: tasks)
+    assert statblk.get_drives_info(output="NAME,SMART", timeout=2)[1:] == [["disk6", ""], ["disk7", smart]]
+    assert all(started.join_timeouts for started in tasks.values() if started)
