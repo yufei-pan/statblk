@@ -295,10 +295,10 @@ def test_get_drives_info_records_diskutil_and_mount(monkeypatch, returncode, exp
     assert [r[0] for r in rows[1:]] == ["disk3", "disk3s1"]  # disk3, unmounted, has its diskutil size
 
 
-def test_mount_runs_before_the_smartctl_starts_and_diskutil_after_them(monkeypatch):
+def test_mount_and_diskutil_run_before_the_smartctl_starts(monkeypatch):
     # -M needs to know what is mounted before any smartctl starts (a disk none of whose rows is shown gets none), so
-    # macOS's mount runs first, then the smartctl commands, then diskutil once the deadline is set after them (1.71:
-    # smartctl, diskutil, mount). With -M only the disks with a mounted volume get a smartctl: disk0 and disk2 have none.
+    # macOS's mount runs first. diskutil is done too by then: beside it, up to 1.75, a smartctl could not open its disk now
+    # and then. With -M only the disks with a mounted volume get a smartctl: disk0 and disk2 have none.
     _darwin_machine(monkeypatch)
     monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
     commands = []
@@ -310,7 +310,7 @@ def test_mount_runs_before_the_smartctl_starts_and_diskutil_after_them(monkeypat
         return FakeCmdResult(*((MACOS26_MOUNT, 0) if command == MOUNT else (MACOS26_DISKUTIL, 0)))
     monkeypatch.setattr(statblk.multiCMD, "run_command", run_command)
     rows = statblk.get_drives_info(output="NAME,SIZE,SMART", mounted_only=True, timeout=2)
-    assert [command.split()[0].rsplit("/", 1)[1] for command in commands] == ["mount", "smartctl", "smartctl", "diskutil"]
+    assert [command.split()[0].rsplit("/", 1)[1] for command in commands] == ["mount", "diskutil", "smartctl", "smartctl"]
     assert sorted(command.rsplit(" ", 1)[1] for command in commands if "smartctl" in command) == ["/dev/disk1", "/dev/disk3"]
     assert {row[2] for row in rows[1:]} == {"OK"}
 
@@ -519,22 +519,20 @@ def test_a_disk_image_has_no_smart_to_read(monkeypatch, protocol, smart, code):
     assert statblk.main() == code
 
 
-# diskutil tells an image only after the smartctl starts, so a row waits for an image's as for any disk's (one never waited for would run on
-# beside the next refresh's); then its cell is blank whatever came of it, and only an image's is
+# diskutil tells an image before the first smartctl starts, so an image gets none, and its cell is blank whatever the disk beside it reads
 @pytest.mark.parametrize("task, smart", [
     (lambda: FakeCmdResult(["SMART overall-health self-assessment test result: PASSED"]), "OK"),
     (lambda: FakeCmdResult(alive=True, start_time=0), "TIMEOUT"),
     (lambda: None, "TIMEOUT"),
     (None, "NO SMARTCTL"),
 ], ids=["an answer", "one that hangs", "a stuck one of an earlier refresh", "no smartctl"])
-def test_an_images_smartctl_is_waited_for_and_its_cell_is_blank(monkeypatch, task, smart):
+def test_an_image_gets_no_smartctl_and_its_cell_is_blank(monkeypatch, task, smart):
     diskutil = [line for node, protocol in (("/dev/disk6", "Disk Image"), ("/dev/disk7", "USB"))
                 for line in ("   Device Node:               " + node, "   Protocol:                  " + protocol)]
     _darwin_machine(monkeypatch, dev=["/dev/disk6", "/dev/disk7"], mount=([], 0), diskutil=(diskutil, 0))
-    tasks = {}
+    asked = []
     if task:
-        tasks = {disk: task() for disk in ("/dev/disk6", "/dev/disk7")}
         monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
-        monkeypatch.setattr(statblk, "start_smartctl_on", lambda disks, timeout: tasks)
+        monkeypatch.setattr(statblk, "start_smartctl_on", lambda disks, timeout: asked.extend(disks) or {disk: task() for disk in asked})
     assert statblk.get_drives_info(output="NAME,SMART", timeout=2)[1:] == [["disk6", ""], ["disk7", smart]]
-    assert all(started.join_timeouts for started in tasks.values() if started)
+    assert asked == (["/dev/disk7"] if task else [])

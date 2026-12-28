@@ -1609,11 +1609,18 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 				for device in target_devices if not mount_table.get(device)}
 		target_devices = [device for device in target_devices if not hidden_before_smart(
 			bool(mount_table.get(device)), rates.get(device), sizes.get(device), active_only, show_zero_size_devices)]
+	# diskutil answers before the first smartctl starts: as it begins it holds the disks for a moment, and a smartctl that comes then cannot
+	# open its disk (12 of 150 runs with an SSD that is well read UNKNOWN, none in this order; macOS 26, 2026-12-28)
+	macos_info = {}
+	if IS_DARWIN and {'SIZE','FSUSE%','FSTYPE','UUID','LABEL','MODEL','SERIAL','DISCARD','SMART'}.intersection(collect_fields):
+		macos_info = get_macos_diskutil_info(timeout=timeout, unanswered=unanswered)
 	# whose SMART each row shows, decided once for the starts and for the rows, so a smartctl that starts is read by a row
 	# even if its device is gone by then
 	smart_disks = {}
 	if 'SMART' in output_fields_set:
 		smart_disks = {device: smart_disk(device, block_devices) for device in target_devices}
+		# a mounted disk image (.dmg) has none to read
+		smart_disks = {device: disk for device, disk in smart_disks.items() if not macos_info.get(disk, {}).get('IMAGE')}
 	smart_infos = start_smartctl_on(smart_disks.values(), timeout) if smart_disks and SMARTCTL_PATH else {}
 	smart_status = {}
 	# One deadline for the whole refresh: a smartctl stuck in D-state on a dying
@@ -1625,9 +1632,6 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 	deadline_wall = time.time() + timeout if timeout else None
 	deadline = time.monotonic() + timeout if timeout else None
 	late_stopped = False
-	macos_info = {}
-	if IS_DARWIN and {'SIZE','FSUSE%','FSTYPE','UUID','LABEL','MODEL','SERIAL','DISCARD','SMART'}.intersection(collect_fields):
-		macos_info = get_macos_diskutil_info(timeout=timeout, unanswered=unanswered)
 	uuid_dict = {}
 	if 'UUID' in output_fields_set:
 		uuid_dict = build_symlink_dict("/dev/disk/by-uuid")
@@ -1709,9 +1713,6 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 				device_properties['SMART'] = smart_status[disk]
 			elif 'SMART' in output_fields_set and not SMARTCTL_PATH and has_smart(disk):
 				device_properties['SMART'] = 'NO SMARTCTL'
-			if macos_info.get(disk, {}).get('IMAGE'):
-				# it has none to read, whatever its smartctl said (diskutil tells an image only after the smartctl starts)
-				device_properties['SMART'] = ''
 		elif 'SMART' in output_fields_set and listed and has_sysfs_device(parent_name or device_name):
 			# a hardware disk that sysfs lists but this system has no /dev node for, nor for its disk (a container that
 			# sees the host's /sys): its SMART can't be read, and a blank would count as healthy
