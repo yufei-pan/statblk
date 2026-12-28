@@ -580,6 +580,8 @@ def get_macos_diskutil_info(timeout=0, unanswered=None):
 			"MODEL": model,
 			"SERIAL": serial,
 			"DISCARD": discard,
+			# a mounted .dmg: it has no SMART, as a loop device on Linux has none
+			"IMAGE": current.get("Protocol") == "Disk Image",
 		}
 	return info_map
 
@@ -1620,7 +1622,7 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 	deadline = time.monotonic() + timeout if timeout else None
 	late_stopped = False
 	macos_info = {}
-	if IS_DARWIN and {'SIZE','FSUSE%','FSTYPE','UUID','LABEL','MODEL','SERIAL','DISCARD'}.intersection(collect_fields):
+	if IS_DARWIN and {'SIZE','FSUSE%','FSTYPE','UUID','LABEL','MODEL','SERIAL','DISCARD','SMART'}.intersection(collect_fields):
 		macos_info = get_macos_diskutil_info(timeout=timeout, unanswered=unanswered)
 	uuid_dict = {}
 	if 'UUID' in output_fields_set:
@@ -1687,7 +1689,8 @@ def get_drives_info(print_bytes = False, use_1024 = False, mounted_only=False, b
 					device_properties['DISCARD'] = read_discard_support(parent_sysfs_path)
 		# SMART is the whole disk's: a partition with no /dev node of its own reads its disk's when the disk's node is here
 		disk = smart_disks.get(device_name)
-		if disk:
+		# macOS tells a disk image only here (diskutil runs after the smartctl starts), so what its smartctl said is not read
+		if disk and not macos_info.get(disk, {}).get('IMAGE'):
 			if disk in smart_infos:
 				if disk not in smart_status:
 					smart_info_obj = smart_infos[disk]

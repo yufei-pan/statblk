@@ -76,7 +76,7 @@ def test_get_macos_diskutil_info_reads_every_section(monkeypatch):
     assert all(d["SIZE_BYTES"] for d in info.values())
     assert sum(d["FSTYPE"] == "apfs" for d in info.values()) == 13  # Type (Bundle), the word mount prints
     assert info["/dev/disk0"] == {"SIZE_BYTES": 500277792768, "READ_ONLY": False, "FSTYPE": "", "UUID": "",
-                                  "LABEL": "", "MODEL": "APPLE SSD AP0512Z", "SERIAL": "", "DISCARD": "Yes"}
+                                  "LABEL": "", "MODEL": "APPLE SSD AP0512Z", "SERIAL": "", "DISCARD": "Yes", "IMAGE": False}
     # the snapshot at / says "Media Read-Only: Yes", but its container is written to
     assert [device for device in info if info[device]["READ_ONLY"]] == []
     assert info["/dev/disk3s5"]["LABEL"] == "Volume 8"
@@ -497,4 +497,23 @@ def test_a_disk_image_nobody_can_write_to_has_no_use_to_judge(monkeypatch, line,
     monkeypatch.setattr(statblk.multiCMD, "pretty_format_table", lambda rows, **k: "T")
     monkeypatch.setattr(statblk.multiCMD, "set_sudo", lambda x: None)
     monkeypatch.setattr(statblk.sys, "argv", ["statblk", "--check", "-x", "SMART"])
+    assert statblk.main() == code
+
+
+# A mounted .dmg: diskutil's Protocol for it is "Disk Image". It has no SMART, as a loop device on Linux has none. Up to 1.75 it read
+# UNKNOWN wherever smartctl was installed, and --check ended 3 for as long as one was mounted
+@pytest.mark.parametrize("protocol, smart, code", [("Disk Image", "", None), ("USB", "UNKNOWN", 3)], ids=["a disk image", "a stick"])
+def test_a_disk_image_has_no_smart_to_read(monkeypatch, protocol, smart, code):
+    diskutil = [line for node in ("/dev/disk6", "/dev/disk6s1")
+                for line in ("   Device Node:               " + node, "   Protocol:                  " + protocol)]
+    _darwin_machine(monkeypatch, dev=["/dev/disk6", "/dev/disk6s1"],
+                    mount=(["/dev/disk6s1 on /Volumes/Tool (hfs, local, nodev, nosuid, noowners)"], 0), diskutil=(diskutil, 0))
+    monkeypatch.setattr(statblk, "SMARTCTL_PATH", "/usr/sbin/smartctl")
+    answer = statblk.multiCMD.run_command
+    monkeypatch.setattr(statblk.multiCMD, "run_command", lambda command, **k:
+                        FakeCmdResult(["Unable to detect device type"], 1) if "smartctl" in command else answer(command, **k))
+    assert ["disk6s1", smart] in statblk.get_drives_info(output="NAME,SMART", timeout=2)
+    monkeypatch.setattr(statblk.multiCMD, "pretty_format_table", lambda rows, **k: "T")
+    monkeypatch.setattr(statblk.multiCMD, "set_sudo", lambda x: None)
+    monkeypatch.setattr(statblk.sys, "argv", ["statblk", "--check"])
     assert statblk.main() == code

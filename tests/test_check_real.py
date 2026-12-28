@@ -122,12 +122,11 @@ def test_mac_unmounted_failing_disk_is_judged_from_the_real_capture(monkeypatch,
     assert _run(monkeypatch, capsys, ["--check", "-t", "2"], run) == (1, DISK0, "T\n", "")
 
 
-def test_mac_unmounted_failing_disk_with_no_diskutil_column(monkeypatch, capsys):
-    # No column needs diskutil, so it does not run and no size is read: disk0's rows stay, and its SMART is judged.
+def test_mac_unmounted_failing_disk_in_a_check_of_smart_alone(monkeypatch, capsys):
+    # disk0's rows stay, and its SMART is judged. diskutil runs for SMART alone too: it tells a disk image, which has none.
     run = _mac(monkeypatch, "/dev/disk0")
-    # (FSUSE%, which --check adds, needs it to tell an image that nobody can write to.)
     assert _run(monkeypatch, capsys, ["--check", "-t", "2", "-o", "NAME,SMART", "-x", "FSUSE%"], run) == (1, DISK0, "T\n", "")
-    assert not [command for command in run.given if "diskutil" in command]
+    assert [command for command in run.given if "diskutil" in command]
 
 
 @pytest.mark.parametrize("stop", DISKUTIL_STOPS)

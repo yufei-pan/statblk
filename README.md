@@ -48,7 +48,7 @@ By default every column that has data is shown, but for `IUSE%` and, on a narrow
 | `SIZE` | Device or filesystem size |
 | `FSUSE%` | Filesystem space used (mounted entries); `TIMEOUT` for a mount that didn't answer (e.g. dead NFS server), `ERROR` for one whose `statvfs` failed (e.g. `EIO`, a directory you cannot search): both have no `SIZE`; `N/A` where there is nothing to judge: an image that was made full (ISO 9660, read-only UDF, squashfs, erofs, cramfs; on macOS any medium nobody can write to, such as a compressed `.dmg`), macOS's `/dev`, or, on Linux, a filesystem that another mount covers or hides (no `SIZE`) |
 | `MOUNTPOINT` | Mount path |
-| `SMART` | SMART health: `OK`, `STANDBY` (spun-down drive, not woken), a failure such as `FAILED!`, `TIMEOUT` (smartctl stuck, or an earlier one on the disk still is), or why it couldn't be read (`NO SMARTCTL`, `DENIED`, `UNKNOWN`). Blank for devices without SMART (loop, dm, md, zram, nbd, on Linux a CD or DVD drive). On Linux also what became of a disk that is gone: `UNKNOWN` for one that left the system while a filesystem on it was mounted, for an LVM, LUKS or md device on it, and for a multipath disk with no path left; `DEGRADED` for an md array that runs without one of its disks and for a volume on one, for an LVM RAID that was activated without one, and for a btrfs that was mounted without one (Linux 5.6 and later tell); `FS ERRORS` for a mounted ext4 in which the kernel has found an error since its last whole `e2fsck` |
+| `SMART` | SMART health: `OK`, `STANDBY` (spun-down drive, not woken), a failure such as `FAILED!`, `TIMEOUT` (smartctl stuck, or an earlier one on the disk still is), or why it couldn't be read (`NO SMARTCTL`, `DENIED`, `UNKNOWN`). Blank for devices without SMART (loop, dm, md, zram, nbd, on Linux a CD or DVD drive, on macOS a mounted disk image). On Linux also what became of a disk that is gone: `UNKNOWN` for one that left the system while a filesystem on it was mounted, for an LVM, LUKS or md device on it, and for a multipath disk with no path left; `DEGRADED` for an md array that runs without one of its disks and for a volume on one, for an LVM RAID that was activated without one, and for a btrfs that was mounted without one (Linux 5.6 and later tell); `FS ERRORS` for a mounted ext4 in which the kernel has found an error since its last whole `e2fsck` |
 | `LABEL` | Volume label |
 | `UUID` | Filesystem UUID |
 | `MODEL` | Drive model (from udev via `lsblk`, sysfs fallback) |
@@ -174,6 +174,10 @@ Uses sysfs, `/proc/self/mountinfo`, `lsblk`, and optionally `smartctl`.
 ### macOS
 
 Uses `diskutil` and `mount`, found in `/usr/sbin` and `/sbin` too when `PATH` lacks them (cron's does). READ and WRITE are blank (`null` in `-J`): macOS has no per-device throughput to read, so `-A` filters nothing. APFS snapshot nodes such as the sealed system volume (`disk3s1s1` on `/`) are listed. Every device is listed, mounted or not, except one whose size reads 0 (shown with `--show_zero_size_devices`). `DISCARD` is `diskutil`'s `Solid State`. A mounted volume's `SIZE` and `FSUSE%` are what `statfs` says, whose total and free space `df` shows too, also for a volume of 2^32 blocks or more (16 TiB at 4 KiB a block), of which `statvfs` counts only a part before Python 3.13. `smartctl` runs on one disk after the other: `disk0` and the APFS containers on it are one SSD, which takes one at a time (so a disk whose turn does not come within `--timeout`, behind a stuck or slow one, reads `UNKNOWN`).
+
+## Upgrading to 1.76 from 1.75
+
+- **On macOS** a mounted disk image (`.dmg`) has a blank `SMART`, as it has none to read. With `smartctl` installed it read `UNKNOWN`, and `--check` exited 3 while one was mounted. `diskutil`, which tells an image from a disk, now runs for `SMART` alone too.
 
 ## Upgrading to 1.75 from 1.74
 
